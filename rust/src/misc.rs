@@ -2,6 +2,7 @@
 //! session and restart line.
 
 use crate::serve::{db_err, fail, one, rows, Res, Shared};
+use crate::writes::s;
 use axum::{extract::{Path, RawQuery, State}, http::StatusCode, routing::get, Json, Router};
 use serde_json::{json, Value};
 
@@ -120,16 +121,23 @@ async fn session(State(app): State<Shared>, Path(id): Path<i64>) -> Res {
     let codex = a["runtime"] == "codex";
     let mut rest = json!({ "id": a["id"], "name": a["name"], "runtime": a["runtime"], "target": a["target"], "cwd": a["cwd"] });
     let reported = a["reported"].as_str().filter(|s| !s.is_empty()).map(String::from);
-    let Some(session) = reported else {
+    // #7868: no hook report (a Codex pane): the conversation the desk itself resumed in that pane
+    let from_desk = if reported.is_none() {
+        app.desk.sessions().into_iter().find(|x| x["target"] == a["target"]).map(|x| s(&x["session"])).filter(|x| !x.is_empty())
+    } else { None };
+    let source = if from_desk.is_some() { "desk" } else { "hook" };
+    let Some(session) = reported.or(from_desk) else {
         rest["session"] = Value::Null;
         rest["note"] = json!(if codex { "no codex session found for this pane" } else { "no session reported yet — install the hooks (pilo hooks install)" });
         return Ok(Json(rest));
     };
     let runtime = a["runtime"].as_str().unwrap_or("");
     let mut args = if codex { vec!["resume".to_string(), session.clone()] } else { vec!["--resume".to_string(), session.clone()] };
+    // #7868: a codex conversation resumes in its own folder (#6937), wherever the pane's shell stands
+    if codex && !s(&a["cwd"]).is_empty() { args.extend(["-C".to_string(), s(&a["cwd"])]); }
     args.extend(permission_args(runtime));
     rest["session"] = json!(session);
-    rest["source"] = json!("hook");
+    rest["source"] = json!(source);
     rest["reportedAt"] = a["reportedAt"].clone();
     rest["restart"] = json!(format!("{} {}", if codex { "codex" } else { "claude" }, args.join(" ")));
     Ok(Json(rest))

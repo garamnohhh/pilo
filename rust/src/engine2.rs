@@ -228,6 +228,7 @@ pub static BLOCKS: Mutex<Option<HashMap<i64, Block>>> = Mutex::new(None);
 pub fn words(state: &str, runtime: &str, why: &str) -> String {
     match state {
         "login" => format!("{} 로그인 풀림 - 세션에서 /login", if runtime == "codex" { "Codex" } else { "Claude" }),
+        "disconnected" => "Codex 서버 연결 끊김 - 칸에서 Ctrl+C 뒤 다시 켜기".into(),
         "apierror" => format!("API 오류로 멈춤{}", if why.is_empty() { String::new() } else { format!(" - {why}") }),
         _ => "깨웠는데 응답 없음 - 세션 확인".into(),
     }
@@ -300,10 +301,12 @@ pub fn pump_blocks(app: &Shared) {
     let now = now_ms();
     // read every record first: a Claude sign-in that came back anywhere clears every Claude login block older than it
     let mut read: HashMap<i64, (PathBuf, Option<(String, String, i64)>, i64)> = HashMap::new();
+    let mut cut: Vec<i64> = Vec::new();
     for r in &rs {
         let id = r["id"].as_i64().unwrap();
         // ponytail: a Codex pane's transcript is found by its pane's process (models.codexSessionInPane); until that moves over, Codex agents are read only for 'no answer'
-        if r["runtime"] == "codex" { continue; }
+        // #7868: and for a lost server, read off its screen
+        if r["runtime"] == "codex" { if crate::desk::disconnected(&app.desk.read_pane(&s(&r["target"]))) { cut.push(id); } continue; }
         let Some(f) = claude_file(&s(&r["cwd"]), &s(&r["session"])) else { continue };
         let (b, ok) = claude_read(&tail_lines(&f));
         read.insert(id, (f, b, ok));
@@ -323,6 +326,7 @@ pub fn pump_blocks(app: &Shared) {
             let woke = r["woke"].as_i64().map(|u| u / 1000).unwrap_or(0);
             if next.is_none() && r["busy"].as_i64() == Some(1) && woke > 0 && now - woke > 5 * 60_000 && mtime_ms(f) < woke { next = Some(("noanswer".into(), String::new())); }
         }
+        if cut.contains(&id) { next = Some(("disconnected".into(), String::new())); }
         let old = blocks.get(&id).cloned();
         if let (Some(n), Some(o)) = (&next, &old) { if n.0 == o.state { continue; } }
         match next {

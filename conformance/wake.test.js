@@ -45,6 +45,34 @@ scenario("a pane showing a dialog gets no wake; once it goes idle again the wake
   await srv.waitFor(() => srv.prompts(t.pane.pm).some((m) => m.includes(`#${task}`)), { what: "wake after the dialog" });
 });
 
+// #7868: codex gave up reconnecting to its server (qa, promo, hoban-qa on 12/7): a line typed there stays in the box
+scenario("a pane whose codex lost its server gets no wake, and says how to start it again", {}, async (srv) => {
+  const dead = "• Worked for 2m 45s\n■ Automatic reconnect timed out while connecting to the server.\n• Reconnect failed — check the endpoint, then relaunch (2h 14m 33s)\n\n› \n\n  ~/qa · never";
+  const t = await team(srv, { screens: { "w1:p2": dead } });
+  await taskFor(srv, t.ids.pm);
+  await srv.waitFor(async () => (await events(srv, "wake_failed")).length, { what: "disconnected failure" });
+  await ticks();
+  assert.equal(srv.prompts(t.pane.pm).length, 0, "nothing typed into a dead codex");
+  const hint = execFileSync("sqlite3", [join(srv.home, ".pilo", "pilo.sqlite"), "SELECT payload->>'hint' FROM events WHERE type = 'wake_failed'"]).toString();
+  assert.match(hint, /codex lost its server/);
+});
+
+// #7868: a pane with no hook report still has a restart line: the conversation the desk resumed there
+scenario("an agent's session comes from the desk when no hook reported one", {}, async (srv) => {
+  const t = await team(srv, { worker: false });
+  const r0 = await srv.api("GET", `/api/agents/${t.ids.pm}/session`);
+  assert.equal(r0.json.session, null);
+  srv.world({ agents: [
+    { pane_id: t.pane.desk, agent: "claude", cwd: t.cwd.desk, agent_status: "idle", name: "desk" },
+    { pane_id: t.pane.pm, agent: "claude", cwd: t.cwd.pm, agent_status: "idle", name: "pm", agent_session: { value: "conv-7868" } }
+  ] });
+  await ticks(6);
+  const r = await srv.api("GET", `/api/agents/${t.ids.pm}/session`);
+  assert.equal(r.json.session, "conv-7868", r.text);
+  assert.equal(r.json.source, "desk");
+  assert.match(r.json.restart, /^claude --resume conv-7868/);
+});
+
 scenario("a failed wake is not retried inside the first backoff step", {}, async (srv) => {
   const t = await team(srv, { fail: { "w1:p2": "boom" } });
   await taskFor(srv, t.ids.pm);

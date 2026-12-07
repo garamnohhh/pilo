@@ -201,7 +201,16 @@ pub fn in_dialog(screen: &str) -> bool {
     let dialogs = regex::Regex::new(r"trust all · enter review · esc close|Hooks need review|Trust all and continue|Space to select · Esc to reject all|Type to search|\bEsc to (cancel|close|go back|exit)\b").unwrap();
     // #6280: a first run (Claude's theme and sign-in, Codex's sign-in) is a dialog too: a line typed there picks the
     // highlighted choice (a pane made PILO on its theme screen was sent on to a browser sign-in)
-    !input_box && (dialogs.is_match(&bottom.join("\n")) || first_run(screen))
+    !input_box && (dialogs.is_match(&bottom.join("\n")) || first_run(screen)) || disconnected(screen)
+}
+
+/// #7868: a Codex pane that lost its server (after a sleep) and gave up reconnecting: a line typed there sits in the box
+/// for good (qa, promo and hoban-qa on 12/7, seven wakes piled up in one). Only the bottom counts, so a pane started
+/// again over the old words is not taken for it
+pub fn disconnected(screen: &str) -> bool {
+    let lines: Vec<&str> = screen.lines().filter(|l| !l.trim().is_empty()).collect();
+    let bottom = lines[lines.len().saturating_sub(16)..].join("\n");
+    regex::Regex::new(r"Reconnect failed|Automatic reconnect (could not restore|timed out)").unwrap().is_match(&bottom)
 }
 
 /// #6566: Claude Code's or Codex's first run (theme, sign-in) on the screen: the pane waits on its sign-in, not on a dialog
@@ -217,5 +226,12 @@ mod tests {
         assert!(super::in_dialog("Let's get started.\n\nChoose the text style that looks best with your terminal\n ❯ ✓ Dark mode\n   Light mode\n\n 1 function greet() {\n Syntax theme: Monokai Extended (ctrl+t to disable)"));
         assert!(super::in_dialog(" Browser didn't open? Use the url below to sign in\n https://claude.com/x\n\n Paste code here if prompted >"));
         assert!(!super::in_dialog("Welcome back\n────────────────────\n❯ \n────────────────────\n  ? for shortcuts"));
+    }
+    #[test]
+    fn a_codex_pane_without_its_server_takes_no_wake() {
+        let dead = "• Worked for 2m 45s\n■ Automatic reconnect could not restore this session. Your draft is still editable.\n■ Automatic reconnect timed out while connecting to the server.\n• Reconnect failed — check the endpoint, then relaunch (2h 14m 33s)\n\n› [pilo:task] task #7829 - for qa.\n\n  ~/qa · never · 5h 90% left\n  ^c quit";
+        assert!(super::disconnected(dead) && super::in_dialog(dead));
+        let again = format!("{dead}\n{}\n>_ OpenAI Codex\n model: gpt-6\n\n› \n\n  ~/qa · never", "\n• line".repeat(16));
+        assert!(!super::disconnected(&again));
     }
 }
