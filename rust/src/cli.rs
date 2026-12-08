@@ -363,14 +363,23 @@ pub fn run(argv: &[String]) -> i32 {
                 match (args.first(), args.get(1).map(String::as_str)) {
                     (None, _) => {
                         let list = call("GET", "/api/standing", None)?.as_array().cloned().unwrap_or_default();
-                        say(if list.is_empty() { "no standing requests".into() } else { list.iter().map(|r| format!("in-{} {} · {}", r["id"], crate::writes::s(&r["who"]), crate::writes::s(&r["userRequest"]).chars().take(60).collect::<String>())).collect::<Vec<_>>().join("\n") });
+                        say(if list.is_empty() { "no standing requests".into() } else { list.iter().map(|r| format!("in-{} {} · {}", r["id"], crate::writes::s(&r["who"]), if r["title"].is_string() { crate::writes::s(&r["title"]) } else { crate::writes::s(&r["userRequest"]).chars().take(60).collect::<String>() })).collect::<Vec<_>>().join("\n") });
+                    }
+                    // #7953: pilo standing title <id> "…" names one; "" takes the name away
+                    (Some(w), Some(id)) if w == "title" => {
+                        let title = args[2..].join(" ");
+                        let res = call("POST", &format!("/api/inbox/{}/standing", id.trim_start_matches("in-")), Some(&json!({ "title": title })))?;
+                        say(format!("in-{} title {}", crate::writes::s(&res["id"]), if res["title"].is_null() { "cleared".to_string() } else { format!("'{}'", crate::writes::s(&res["title"])) }));
                     }
                     (Some(id), Some(w @ ("on" | "off" | "stop"))) => {
-                        let res = call("POST", &format!("/api/inbox/{}/standing", id.trim_start_matches("in-")), Some(&json!({ "on": w == "on", "stop": w == "stop" })))?;
+                        let (_, opts) = flags(&args);
+                        let mut body = json!({ "on": w == "on", "stop": w == "stop" });
+                        if let Some(t) = opts.get("title") { body["title"] = json!(t); }
+                        let res = call("POST", &format!("/api/inbox/{}/standing", id.trim_start_matches("in-")), Some(&body))?;
                         let ended = res["stopped"].as_i64().unwrap_or(0);
                         say(format!("in-{} standing {}{}", crate::writes::s(&res["id"]), if res["standing"] == json!(true) { "on" } else { "off" }, if w == "stop" { format!(" · {ended} task(s) stopped") } else { String::new() }));
                     }
-                    _ => return Err("usage: pilo standing [<inboxId> on|off|stop]".into()),
+                    _ => return Err("usage: pilo standing [<inboxId> on [--title \"…\"]|off|stop] · pilo standing title <inboxId> \"…\"".into()),
                 }
             }
             "resume" => {

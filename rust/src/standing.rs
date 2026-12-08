@@ -13,6 +13,12 @@ pub fn routes(r: Router<Shared>) -> Router<Shared> {
     r.route("/api/standing", get(list)).route("/api/inbox/{id}/standing", post(mark))
 }
 
+/// #7953: the short titles given to standing requests, by request id (settings row 'standingTitles')
+fn titles(db: &Connection) -> serde_json::Map<String, Value> {
+    one(db, "SELECT value FROM settings WHERE key = 'standingTitles'", &[], &[("value", K::Json)]).ok().flatten()
+        .and_then(|r| r["value"].as_object().cloned()).unwrap_or_default()
+}
+
 pub fn ids(db: &Connection) -> Vec<i64> {
     one(db, "SELECT value FROM settings WHERE key = 'standing'", &[], &[("value", K::Json)]).ok().flatten()
         .and_then(|r| r["value"].as_array().map(|a| a.iter().filter_map(Value::as_i64).collect())).unwrap_or_default()
@@ -22,11 +28,24 @@ pub fn ids(db: &Connection) -> Vec<i64> {
 /// stops it: its open tasks end (a held one's next look with it), so the job no longer runs
 async fn mark(State(app): State<Shared>, Path(id): Path<i64>, raw: String) -> W {
     let b = body(&raw)?;
+    // #7953: {title} alone names it and leaves the mark as it is; with on, both
+    let rename_only = b.get("on").is_none() && b.get("title").is_some();
     let on = b["on"].as_bool().unwrap_or(true);
     let stop = !on && b["stop"].as_bool().unwrap_or(false);
     let db = app.db.lock().unwrap();
     if one(&db, "SELECT id FROM inbox WHERE id = $1", &[&id], &[]).map_err(db_err)?.is_none() {
         return Err(crate::writes::bad(404, &format!("request {id} not found")));
+    }
+    if let Some(t) = b.get("title").and_then(Value::as_str) {
+        let mut all = titles(&db);
+        let t = t.trim();
+        if t.is_empty() { all.remove(&id.to_string()); } else { all.insert(id.to_string(), json!(t)); }
+        exec(&db, "INSERT INTO settings (key, value, updated_at) VALUES ('standingTitles', $1, now())
+           ON CONFLICT (key) DO UPDATE SET value = excluded.value, updated_at = now()", &[&Value::Object(all).to_string()]).map_err(db_err)?;
+    }
+    if rename_only {
+        let t = titles(&db).get(&id.to_string()).cloned().unwrap_or(Value::Null);
+        return created(json!({ "id": id, "standing": ids(&db).contains(&id), "title": t }));
     }
     let mut list: Vec<i64> = ids(&db).into_iter().filter(|x| *x != id).collect();
     if on { list.push(id); }
@@ -51,6 +70,7 @@ async fn mark(State(app): State<Shared>, Path(id): Path<i64>, raw: String) -> W 
 async fn list(State(app): State<Shared>) -> Res {
     let db = app.db.lock().unwrap();
     let mut out = Vec::new();
+    let names = titles(&db);
     for id in ids(&db).into_iter().rev() {
         let Some(mut r) = one(&db, r#"SELECT i.id, i.user_request AS "userRequest", i.status,
                (SELECT t.progress FROM tasks t WHERE t.inbox_id = i.id AND t.progress <> '' ORDER BY t.progress_at DESC LIMIT 1) AS progress,
@@ -66,6 +86,7 @@ async fn list(State(app): State<Shared>) -> Res {
             .map_err(db_err)?.first().and_then(|e| e["payload"]["until"].as_i64()).map(crate::store::iso);
         r["next"] = json!(next);
         r["standing"] = json!(true);
+        r["title"] = names.get(&id.to_string()).cloned().unwrap_or(Value::Null);   // #7953: null: show the request's words
         out.push(r);
     }
     Ok(Json(json!(out)))

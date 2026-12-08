@@ -38,3 +38,18 @@ test("Stop on a standing request ends its open tasks and takes the mark off (#79
     assert.deepEqual((await srv.api("GET", "/api/standing")).json, []);
   } finally { await srv.stop(); }
 });
+
+test("a standing request can carry a short title; without one the request's words show (#7953)", async () => {
+  const srv = await startServer();
+  try {
+    await team(srv);
+    const inbox = (await srv.api("POST", "/api/inbox", { userRequest: "follow-up to in-1 - 이제 나한테 묻지 말고 알아서 해" })).json.id;
+    await srv.api("POST", `/api/inbox/${inbox}/standing`, { on: true, title: "IG 릴스 자율 운용" });
+    assert.equal((await srv.api("GET", "/api/standing")).json[0].title, "IG 릴스 자율 운용");
+    const r = (await srv.api("POST", `/api/inbox/${inbox}/standing`, { title: "릴스 운용" })).json;
+    assert.deepEqual([r.standing, r.title], [true, "릴스 운용"], "a title alone renames and keeps the mark");
+    await srv.api("POST", `/api/inbox/${inbox}/standing`, { title: "" });
+    assert.equal((await srv.api("GET", "/api/standing")).json[0].title, null, "an empty title gives the request's words back");
+  } finally { await srv.stop(); }
+});
+
