@@ -358,6 +358,20 @@ pub fn run(argv: &[String]) -> i32 {
                 let res = call("POST", &format!("/api/tasks/{id}/hold"), Some(&payload))?;
                 say(t("cli.holding", &[("id", crate::writes::s(&res["id"])), ("note", crate::writes::s(&res["note"]))])); // the same line as the Node CLI (cli.test); the time is in the response
             }
+            "standing" => {
+                // #7921: pilo standing (the list) · pilo standing <inboxId> on|off
+                match (args.first(), args.get(1).map(String::as_str)) {
+                    (None, _) => {
+                        let list = call("GET", "/api/standing", None)?.as_array().cloned().unwrap_or_default();
+                        say(if list.is_empty() { "no standing requests".into() } else { list.iter().map(|r| format!("in-{} {} · {}", r["id"], crate::writes::s(&r["who"]), crate::writes::s(&r["userRequest"]).chars().take(60).collect::<String>())).collect::<Vec<_>>().join("\n") });
+                    }
+                    (Some(id), Some(w @ ("on" | "off"))) => {
+                        let res = call("POST", &format!("/api/inbox/{}/standing", id.trim_start_matches("in-")), Some(&json!({ "on": w == "on" })))?;
+                        say(format!("in-{} standing {}", crate::writes::s(&res["id"]), if res["standing"] == json!(true) { "on" } else { "off" }));
+                    }
+                    _ => return Err("usage: pilo standing [<inboxId> on|off]".into()),
+                }
+            }
             "resume" => {
                 let id = args.first().ok_or("usage: pilo resume <taskId>")?;
                 let res = call("POST", &format!("/api/tasks/{id}/resume"), Some(&json!({})))?;
@@ -413,7 +427,7 @@ pub fn run(argv: &[String]) -> i32 {
     match result { Ok(()) => 0, Err(e) => { if !e.is_empty() { eprintln!("{e}"); } 1 } }
 }
 
-pub const COMMANDS: [&str; 18] = ["inbox", "schedules", "schedule", "agents", "send", "reply", "history", "task", "progress", "done", "block", "hold", "resume", "limited", "blocked", "ask", "answer", "api"];
+pub const COMMANDS: [&str; 19] = ["standing", "inbox", "schedules", "schedule", "agents", "send", "reply", "history", "task", "progress", "done", "block", "hold", "resume", "limited", "blocked", "ask", "answer", "api"];
 
 #[cfg(test)]
 mod hold_tests {

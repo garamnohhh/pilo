@@ -22,6 +22,7 @@ mod schedules;
 mod serve;
 mod setup;
 mod shadow;
+mod standing;
 mod sql;
 mod store;
 mod summary;
