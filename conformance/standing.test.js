@@ -23,3 +23,18 @@ test("a request marked standing is listed with its progress and its next look, a
     assert.equal((await srv.api("POST", "/api/inbox/999999/standing", { on: true })).status, 404);
   } finally { await srv.stop(); }
 });
+
+test("Stop on a standing request ends its open tasks and takes the mark off (#7925)", async () => {
+  const srv = await startServer();
+  try {
+    const t = await team(srv);
+    const inbox = (await srv.api("POST", "/api/inbox", { userRequest: "post the reels on their own" })).json.id;
+    const task = (await srv.api("POST", `/api/inbox/${inbox}/tasks`, { toAgentId: t.ids.pm, request: "run the reels" })).json.id;
+    await srv.api("POST", `/api/tasks/${task}/hold`, { note: "next post", minutes: 90 });
+    await srv.api("POST", `/api/inbox/${inbox}/standing`, { on: true });
+    const r = (await srv.api("POST", `/api/inbox/${inbox}/standing`, { on: false, stop: true })).json;
+    assert.deepEqual([r.standing, r.stopped], [false, 1]);
+    assert.equal((await srv.api("GET", `/api/tasks/${task}`)).json.status, "done", "the held task no longer waits for its next look");
+    assert.deepEqual((await srv.api("GET", "/api/standing")).json, []);
+  } finally { await srv.stop(); }
+});

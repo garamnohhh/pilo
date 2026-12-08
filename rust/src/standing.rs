@@ -18,9 +18,12 @@ pub fn ids(db: &Connection) -> Vec<i64> {
         .and_then(|r| r["value"].as_array().map(|a| a.iter().filter_map(Value::as_i64).collect())).unwrap_or_default()
 }
 
-/// POST {on: true|false}: marks the request standing, or not
+/// POST {on: true|false}: marks the request standing, or not. {on: false, stop: true} (#7925, pibot's Stop) also
+/// stops it: its open tasks end (a held one's next look with it), so the job no longer runs
 async fn mark(State(app): State<Shared>, Path(id): Path<i64>, raw: String) -> W {
-    let on = body(&raw)?["on"].as_bool().unwrap_or(true);
+    let b = body(&raw)?;
+    let on = b["on"].as_bool().unwrap_or(true);
+    let stop = !on && b["stop"].as_bool().unwrap_or(false);
     let db = app.db.lock().unwrap();
     if one(&db, "SELECT id FROM inbox WHERE id = $1", &[&id], &[]).map_err(db_err)?.is_none() {
         return Err(crate::writes::bad(404, &format!("request {id} not found")));
@@ -29,7 +32,18 @@ async fn mark(State(app): State<Shared>, Path(id): Path<i64>, raw: String) -> W 
     if on { list.push(id); }
     exec(&db, "INSERT INTO settings (key, value, updated_at) VALUES ('standing', $1, now())
        ON CONFLICT (key) DO UPDATE SET value = excluded.value, updated_at = now()", &[&json!(list).to_string()]).map_err(db_err)?;
-    created(json!({ "id": id, "standing": on }))
+    let mut stopped = 0;
+    if stop {
+        let open = rows(&db, "SELECT id, to_agent_id FROM tasks WHERE inbox_id = $1 AND status IN ('queued', 'running', 'holding', 'blocked')", &[&id], &[]).map_err(db_err)?;
+        for t in &open {
+            let tid = t["id"].as_i64().unwrap_or(0);
+            exec(&db, "UPDATE tasks SET status = 'done', pm_result = CASE WHEN pm_result = '' THEN 'Stopped by the user (standing off)' ELSE pm_result END,
+               hold_note = '', done_at = now(), updated_at = now() WHERE id = $1", &[&tid]).map_err(db_err)?;
+            crate::reads::log_event(&db, "task_stopped", &format!("task #{tid} stopped: its standing request in-{id} was stopped"), t["to_agent_id"].as_i64(), Some(tid), Some(id), &json!({})).map_err(db_err)?;
+        }
+        stopped = open.len();
+    }
+    created(json!({ "id": id, "standing": on, "stopped": stopped }))
 }
 
 /// the standing requests, newest first: the request, who works it, its last progress line and when, the next look
