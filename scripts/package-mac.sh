@@ -8,6 +8,8 @@ cd "$(dirname "$0")/.."
 DESK="${PILO_DESK_REPO:-../pilo-desk}"
 VER="$(grep -m1 '^version' rust/Cargo.toml | cut -d'"' -f2)"
 OUT="${1:-dist}"; NAME="pilo-$VER-mac"; S="$OUT/$NAME"
+# #7881: the site's pages, Korean and English, carry this version (the English ones stopped at 0.4.2 unnoticed)
+for f in site/index.html site/en/index.html site/changelog.html site/en/changelog.html; do grep -q ">$VER</span>" "$f" || { echo "$f has no $VER: update the site first" >&2; exit 1; }; done
 (cd rust && cargo build --release --quiet)
 (cd "$DESK" && cargo build --release --quiet)
 rm -rf "$S"; mkdir -p "$S/bin" "$S/share/src" "$S/share/bin"
