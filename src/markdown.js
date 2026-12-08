@@ -215,6 +215,13 @@ function pathRe() {
 // the extension starts with a letter, so 0.3.4 is not one
 const SHORT = String.raw`(?<![\w/.~?@:-]|(?<!\*)\*)((?:[\w.-]+/)*(?:\*(?!\*)|[\w?-]|\.[\w-])(?:[\w.?-]|\*(?!\*))*\.[A-Za-z][A-Za-z0-9]{0,7})${PATH_STOP}`;
 const shortRe = () => new RegExp(SHORT, "g");
+// #7933: a path with spaces in it ('…/outputs/감시 구성.html') is a chip when it stands alone - its whole line or its
+// inline code; inside a sentence a space still ends a path
+const spacedAlone = () => new RegExp(String.raw`^((?:/(?:Users|home|Volumes|private|tmp|opt|var)/|~/)[^<>"'\`|&\n]*\S${PATH_END})$`);
+// #7933: a pirep link (pirep:///Users/…/%EA%B0%90….html, as pirep makes them) is the file it names, as a chip
+function pirepPath(link) {
+  try { const p = decodeURIComponent(link.replace(/&amp;/g, "&").slice("pirep://".length)); return p.startsWith("/") ? p : null; } catch { return null; }
+}
 
 function fullPath(p) {
   if (p.startsWith("~/")) return docs.home ? `${docs.home}/${p.slice(2)}` : p;
@@ -257,16 +264,22 @@ function inlineHtml(escaped, base = curBase) {
   const parked = [];
   const park = (html) => `\u0000${parked.push(html) - 1}\u0000`;
   let s = escaped.replace(/\u0000/g, "");
+  const line = spacedAlone().exec(s.trim());
+  if (line && /\s/.test(line[1])) return pathChip(line[1], base, s);
   const re = pathRe();
   const alone = new RegExp(`^${re.source}$`);
   const aloneShort = new RegExp(`^${SHORT}$`);
 
   s = s.replace(/`([^`\n]+)`/g, (_, code) => {
     const fallback = `<code class="md-code">${code}</code>`;
-    const abs = alone.exec(code.trim());
+    const abs = alone.exec(code.trim()) || spacedAlone().exec(code.trim());
     if (abs) return park(pathChip(abs[1], base, fallback));
     const short = aloneShort.exec(code.trim());
     return park(short ? shortChip(short[1], base, fallback) : fallback);
+  });
+  s = s.replace(/\[[^\]\n]+\]\((pirep:\/\/\/[^)\s]+)\)|(?<![\w/])(pirep:\/\/\/[^\s<>"')]+)/g, (whole, a, b) => {
+    const p = pirepPath(a || b);
+    return p ? park(pathChip(p, base, whole)) : whole;
   });
   s = s.replace(/\[([^\]\n]+)\]\(([^)\s]+)\)/g, (whole, label, href) =>
     (SAFE_HREF.test(href) ? park(`<a href="${href}" target="_blank" rel="noreferrer noopener">${label}</a>`) : whole));
