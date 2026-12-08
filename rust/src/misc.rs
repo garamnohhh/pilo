@@ -121,12 +121,14 @@ async fn session(State(app): State<Shared>, Path(id): Path<i64>) -> Res {
     let codex = a["runtime"] == "codex";
     let mut rest = json!({ "id": a["id"], "name": a["name"], "runtime": a["runtime"], "target": a["target"], "cwd": a["cwd"] });
     let reported = a["reported"].as_str().filter(|s| !s.is_empty()).map(String::from);
-    // #7868: no hook report (a Codex pane): the conversation the desk itself resumed in that pane
-    let from_desk = if reported.is_none() {
+    // #7868: no hook report: the conversation the desk itself found in that pane. #7875: for Codex the desk comes first:
+    // a codex started inside the pane (qa running one on promo's conversation, 12/7) reports from the same pane and its
+    // session took qa's place, while the desk reads the pane's own process
+    let from_desk = if reported.is_none() || codex {
         app.desk.sessions().into_iter().find(|x| x["target"] == a["target"]).map(|x| s(&x["session"])).filter(|x| !x.is_empty())
     } else { None };
     let source = if from_desk.is_some() { "desk" } else { "hook" };
-    let Some(session) = reported.or(from_desk) else {
+    let Some(session) = from_desk.or(reported) else {
         rest["session"] = Value::Null;
         rest["note"] = json!(if codex { "no codex session found for this pane" } else { "no session reported yet — install the hooks (pilo hooks install)" });
         return Ok(Json(rest));

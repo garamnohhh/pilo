@@ -4,7 +4,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { join } from "node:path";
-import { startServer, team, events, sleep } from "./harness.js";
+import { startServer, team, events, sleep, folder } from "./harness.js";
 
 const scenario = (name, opts, body) => test(name, async () => {
   const srv = await startServer(opts);
@@ -71,6 +71,27 @@ scenario("an agent's session comes from the desk when no hook reported one", {},
   assert.equal(r.json.session, "conv-7868", r.text);
   assert.equal(r.json.source, "desk");
   assert.match(r.json.restart, /^claude --resume conv-7868/);
+});
+
+// #7875: a codex started inside a codex pane reports its own conversation from that pane (qa on promo's, 12/7);
+// the desk reads the pane's own process, so for Codex its conversation wins
+scenario("a codex agent's restart line is the desk's conversation, not one a child reported", {}, async (srv) => {
+  const t = await team(srv, { worker: false });
+  const cwd = folder(srv, "cx");
+  const world = (session) => srv.world({ agents: [
+    { pane_id: t.pane.desk, agent: "claude", cwd: t.cwd.desk, agent_status: "idle", name: "desk" },
+    { pane_id: t.pane.pm, agent: "claude", cwd: t.cwd.pm, agent_status: "idle", name: "pm" },
+    { pane_id: "w1:p4", agent: "codex", cwd, agent_status: "idle", name: "cx", agent_session: { value: session } }
+  ] });
+  world("own-conv");
+  const add = await srv.api("POST", "/api/agents", { name: "cx", role: "worker", runtime: "codex", parentAgentId: t.ids.pm, cwd });
+  assert.equal(add.status, 201, add.text);
+  await srv.waitFor(async () => (await srv.api("GET", `/api/agents/${add.json.id}/session`)).json.target === "w1:p4", { what: "codex pane bound" });
+  await srv.api("POST", "/api/hooks/notify", { pane: "w1:p4", type: "session", session: "child-conv-1" });
+  await ticks(6);
+  const r = await srv.api("GET", `/api/agents/${add.json.id}/session`);
+  assert.equal(r.json.session, "own-conv", r.text);
+  assert.match(r.json.restart, /^codex resume own-conv -C /);
 });
 
 scenario("a failed wake is not retried inside the first backoff step", {}, async (srv) => {
