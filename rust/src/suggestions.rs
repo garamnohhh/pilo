@@ -70,10 +70,14 @@ async fn list(State(app): State<Shared>) -> Res {
 async fn add(State(app): State<Shared>, raw: String) -> W {
     let b = body(&raw)?;
     let kind = s(&b["kind"]);
-    let title = s(&b["title"]);
     let what = s(&b["do"]);
-    // #8106: 'info' says something with nothing to do (a parcel moved): no 'do' needed
-    if kind.is_empty() || title.trim().is_empty() || (what.trim().is_empty() && kind != "info") { return Err(bad(400, "kind, title and do are needed")); }
+    // #8106 · #8132: 'info' says something with nothing to do (a parcel moved): no 'do', and its title may be its
+    // say, else its first item ('CJ대한통운 · whiff · 배송 완료')
+    let title = { let t = s(&b["title"]); if !t.trim().is_empty() || kind != "info" { t } else if !s(&b["say"]).trim().is_empty() { s(&b["say"]) } else {
+        b["items"].as_array().and_then(|a| a.first()).map(|i| ["carrier", "memo", "state"].iter().map(|k| s(&i[*k])).filter(|x| !x.is_empty()).collect::<Vec<_>>().join(" · ")).unwrap_or_default() } };
+    if kind.is_empty() || title.trim().is_empty() || (what.trim().is_empty() && kind != "info") {
+        return Err(bad(400, if kind == "info" { "an info needs a say, a title or an item" } else { "kind, title and do are needed" }));
+    }
     let db = app.db.lock().unwrap();
     let mut list = all(&db);
     let key = { let k = s(&b["key"]); if k.is_empty() { format!("{kind}|{}", title.trim()) } else { k } };

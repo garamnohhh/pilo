@@ -68,6 +68,14 @@ test("suggestions: post, list, accept, undo, dismiss, mute, cap, config", async 
     assert.equal(inf.status, 201, inf.text);
     assert.equal((await srv.api("POST", `/api/suggestions/${inf.json.id}`, { act: "accept" })).status, 409);
     assert.equal((await srv.api("POST", `/api/suggestions/${inf.json.id}`, { act: "dismiss" })).status, 201);
+    // #8132: an info with a say only, or an item only; nothing at all is refused
+    const s1 = await add({ kind: "info", say: "whiff 배송 출발 → 도착" });
+    assert.equal(s1.status, 201, s1.text);
+    const i1 = await add({ kind: "info", items: [{ carrier: "CJ대한통운", memo: "탁구채", state: "배송 완료" }] });
+    assert.equal(i1.status, 201, i1.text);
+    const li = (await srv.api("GET", "/api/suggestions")).json.items;
+    assert.equal(li.find((x) => x.id === i1.json.id).title, "CJ대한통운 · 탁구채 · 배송 완료");
+    assert.equal((await add({ kind: "info" })).status, 400);
   } finally {
     await srv.stop();
   }
