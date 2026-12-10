@@ -8,7 +8,7 @@ test("suggestions: post, list, accept, undo, dismiss, mute, cap, config", async 
   const srv = await startServer();
   try {
     const add = (b) => srv.api("POST", "/api/suggestions", b);
-    const ev = { kind: "event", title: "12/12 10:00 테슬라 서비스 센터", when: "2026-12-12T10:00", source: "mail m-1", sender: "service@tesla.com", do: "회사 캘린더에 12/12 10:00 테슬라 서비스 센터 등록", undo: "그 일정 지우기" };
+    const ev = { say: "테슬라 정비가 12/24 14:30 으로 바뀌었어. 넣을까?", link: "message://%3Cm-1%3E", calendar: "나", kind: "event", title: "12/12 10:00 테슬라 서비스 센터", when: "2026-12-12T10:00", source: "mail m-1", sender: "service@tesla.com", do: "회사 캘린더에 12/12 10:00 테슬라 서비스 센터 등록", undo: "그 일정 지우기" };
     const a = await add(ev);
     assert.equal(a.status, 201, a.text);
     assert.equal(a.json.id, 1);
@@ -18,6 +18,9 @@ test("suggestions: post, list, accept, undo, dismiss, mute, cap, config", async 
     let l = (await srv.api("GET", "/api/suggestions")).json;
     assert.equal(l.items.length, 1);
     assert.equal(l.items[0].state, "new");
+    assert.equal(l.items[0].say, ev.say);
+    assert.equal(l.items[0].link, ev.link);
+    assert.equal(l.items[0].calendar, "나");
     assert.deepEqual(l.config, { max: 15, muteAfter: 2, waitHours: 24, undoMinutes: 60 });
 
     // accept: a request in the inbox for the agent, the card stays while it can be undone

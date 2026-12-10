@@ -4,7 +4,9 @@
 //! row 'suggestionsConfig': max a day (15 to start, the user wanted many), dismissals before a kind from a sender is muted
 //! (2), hours a card waits (24), minutes an accepted one can be undone (60).
 //!
-//! POST /api/suggestions {kind, title, detail?, when?, source?, sender?, agent?, do, undo?, key?}
+//! POST /api/suggestions {kind, title, detail?, when?, source?, sender?, agent?, do, undo?, key?, say?, link?, calendar?}
+//!   say = what pibot says in Talk (Korean, the bubble), title = the SUGGESTED line (English); link = the mail · message it
+//!   comes from (opened from the evidence line); calendar = where an event would go
 //!   → {id} or {skipped: duplicate | muted | capped}
 //! GET  /api/suggestions → {items: open and recently accepted, config, today}
 //! POST /api/suggestions/{id} {act: accept | dismiss | undo, text?} → accept and undo become a request for the agent
@@ -86,6 +88,7 @@ async fn add(State(app): State<Shared>, raw: String) -> W {
     let agent = { let a = s(&b["agent"]); if a.is_empty() { "handy".to_string() } else { a } };
     list.push(json!({ "id": id, "kind": kind, "title": title.trim(), "detail": s(&b["detail"]), "when": s(&b["when"]),
         "source": s(&b["source"]), "sender": sender, "agent": agent, "do": what.trim(), "undo": s(&b["undo"]), "key": key,
+        "say": s(&b["say"]), "link": s(&b["link"]), "calendar": s(&b["calendar"]),
         "state": "new", "at": now }));
     if list.len() > 300 { let cut = list.len() - 300; list.drain(..cut); }
     write(&db, "suggestions", &json!(list))?;
