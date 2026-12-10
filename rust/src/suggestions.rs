@@ -7,7 +7,8 @@
 //! POST /api/suggestions {kind, title, detail?, when?, source?, sender?, agent?, do, undo?, key?, say?, link?, calendar?}
 //!   say = what pibot says in Talk (Korean, the bubble), title = the SUGGESTED line (English); link = the mail · message it
 //!   comes from (opened from the evidence line); calendar = where an event would go; items = what a scan found
-//!   (pibot says them, #8106); kind info = said only, nothing to do
+//!   (pibot says them, #8106); kind info = said only, nothing to do; kind general (#8147) = anything the desk thinks
+//!   the user would want, do optional
 //!   → {id} or {skipped: duplicate | muted | capped}
 //! GET  /api/suggestions → {items: open and recently accepted, config, today}
 //! POST /api/suggestions/{id} {act: accept | dismiss | undo, text?} → accept and undo become a request for the agent
@@ -73,10 +74,13 @@ async fn add(State(app): State<Shared>, raw: String) -> W {
     let what = s(&b["do"]);
     // #8106 · #8132: 'info' says something with nothing to do (a parcel moved): no 'do', and its title may be its
     // say, else its first item ('CJ대한통운 · whiff · 배송 완료')
-    let title = { let t = s(&b["title"]); if !t.trim().is_empty() || kind != "info" { t } else if !s(&b["say"]).trim().is_empty() { s(&b["say"]) } else {
+    // #8147: any kind may say something with nothing to do ('general': what the desk thinks the user would want, a
+    // light word); the title may be the say
+    let sayonly = kind == "info" || kind == "general";
+    let title = { let t = s(&b["title"]); if !t.trim().is_empty() { t } else if !s(&b["say"]).trim().is_empty() { s(&b["say"]) } else if kind != "info" { t } else {
         b["items"].as_array().and_then(|a| a.first()).map(|i| ["carrier", "memo", "state"].iter().map(|k| s(&i[*k])).filter(|x| !x.is_empty()).collect::<Vec<_>>().join(" · ")).unwrap_or_default() } };
-    if kind.is_empty() || title.trim().is_empty() || (what.trim().is_empty() && kind != "info") {
-        return Err(bad(400, if kind == "info" { "an info needs a say, a title or an item" } else { "kind, title and do are needed" }));
+    if kind.is_empty() || title.trim().is_empty() || (what.trim().is_empty() && !sayonly) {
+        return Err(bad(400, if kind == "info" { "an info needs a say, a title or an item" } else if kind == "general" { "a general one needs a say or a title" } else { "kind, title and do are needed" }));
     }
     let db = app.db.lock().unwrap();
     let mut list = all(&db);
@@ -119,7 +123,7 @@ async fn act(State(app): State<Shared>, Path(id): Path<i64>, raw: String) -> W {
         s(&x["kind"]), s(&x["title"]), if s(&x["source"]).is_empty() { String::new() } else { format!(" · 출처 {}", s(&x["source"])) });
     let mut out = json!({ "id": id });
     match (what.as_str(), state) {
-        ("accept", "new") if x["kind"] == json!("info") => return Err(bad(409, "nothing to do on an info")),
+        ("accept", "new") if s(&x["do"]).trim().is_empty() => return Err(bad(409, "nothing to do on this one")),
         ("accept", "new") => {
             let r = insert_inbox(&db, &ask("실행", &s(&x["do"])), "", "user", None)?;
             list[i]["state"] = json!("accepted"); list[i]["doneAt"] = json!(now); list[i]["inboxId"] = r["id"].clone();

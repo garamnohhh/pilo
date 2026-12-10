@@ -76,6 +76,14 @@ test("suggestions: post, list, accept, undo, dismiss, mute, cap, config", async 
     const li = (await srv.api("GET", "/api/suggestions")).json.items;
     assert.equal(li.find((x) => x.id === i1.json.id).title, "CJ대한통운 · 탁구채 · 배송 완료");
     assert.equal((await add({ kind: "info" })).status, 400);
+    // #8147: general - a say alone (said only), or with a do (accepted into a request); nothing at all is refused
+    const g1 = await add({ kind: "general", say: "오늘 비 와. 우산 챙겨." });
+    assert.equal(g1.status, 201, g1.text);
+    assert.equal((await srv.api("POST", `/api/suggestions/${g1.json.id}`, { act: "accept" })).status, 409);
+    const g2 = await add({ kind: "general", say: "테슬라 보험 다음 주 만기야. 갱신 메일 찾아 둘까?", do: "테슬라 보험 갱신 메일 찾아 요약", key: "tesla-insurance" });
+    assert.equal(g2.status, 201, g2.text);
+    assert.ok((await srv.api("POST", `/api/suggestions/${g2.json.id}`, { act: "accept" })).json.inboxId > 0);
+    assert.equal((await add({ kind: "general" })).status, 400);
   } finally {
     await srv.stop();
   }
