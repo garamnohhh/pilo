@@ -353,6 +353,10 @@ async fn save_reply(State(app): State<Shared>, Path(inbox): Path<i64>, raw: Stri
         if attached.is_empty() { return Err(bad(400, &t("reply.nothingToAttach", &[("id", inbox.to_string())]))); }
         text = with_results(&text, &attached, &t("reply.failed", &[]));
     }
+    // #8124: 'say', the reply's short finished summary for pibot's talk, kept at its head as an HTML comment (unseen
+    // where the reply is drawn as markdown; no new column): <!-- say: … -->
+    let said = text_of(&b["say"]).split_whitespace().collect::<Vec<_>>().join(" ").replace("-->", "→");
+    if !said.is_empty() { text = format!("<!-- say: {said} -->\n{text}"); }
     let desk = desk_id(&db)?;
     exec(&db, "INSERT INTO final_replies (inbox_id, agent_id, body, elapsed_ms, created_at) VALUES ($1, $2, $3, $4, now())", &[&inbox, &desk, &text, &num(&b["elapsedMs"])]).map_err(db_err)?;
     let reply_id = db.last_insert_rowid();

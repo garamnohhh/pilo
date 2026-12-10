@@ -291,9 +291,10 @@ pub fn run(argv: &[String]) -> i32 {
             "reply" => {
                 let attach = args.iter().any(|a| a == "--with-results");
                 let (rest, opts) = flags(&args.iter().filter(|a| *a != "--with-results").cloned().collect::<Vec<_>>());
-                if rest.is_empty() || (rest.len() < 2 && !attach && !opts.contains_key("file")) { return Err("usage: pilo reply <inboxId> <text> [--with-results] | --file <path>".into()); }
+                if rest.is_empty() || (rest.len() < 2 && !attach && !opts.contains_key("file")) { return Err("usage: pilo reply <inboxId> <text> [--with-results] | --file <path> [--say \"short summary for pibot\"]".into()); }
                 let said = body(&rest[1..], &opts)?;
-                let res = call("POST", &format!("/api/inbox/{}/reply", rest[0]), Some(&json!({ "body": said, "withResults": attach })))?;
+                // #8124: --say: the finished one or two lines pibot's talk shows; the body stays the whole answer
+                let res = call("POST", &format!("/api/inbox/{}/reply", rest[0]), Some(&json!({ "body": said, "withResults": attach, "say": opts.get("say").cloned().unwrap_or_default() })))?;
                 let saved = t("cli.replySaved", &[("id", crate::writes::s(&res["id"])), ("inbox", rest[0].clone())]);
                 let agents: Vec<String> = res["attached"].as_array().cloned().unwrap_or_default().iter().map(crate::writes::s).collect();
                 say(format!("{}{}", if agents.is_empty() { saved } else { saved + &t("cli.replyAttached", &[("agents", agents.join(", "))]) }, table_warning(&said)));
