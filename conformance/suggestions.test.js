@@ -1,0 +1,56 @@
+// #8084: suggestions, pilo asking first. An agent posts one, pibot shows it, a tap accepts (a request for the agent),
+// dismisses (twice from one sender mutes that kind) or undoes within the hour. Limits in one config.
+import test from "node:test";
+import assert from "node:assert/strict";
+import { startServer } from "./harness.js";
+
+test("suggestions: post, list, accept, undo, dismiss, mute, cap, config", async () => {
+  const srv = await startServer();
+  try {
+    const add = (b) => srv.api("POST", "/api/suggestions", b);
+    const ev = { kind: "event", title: "12/12 10:00 테슬라 서비스 센터", when: "2026-12-12T10:00", source: "mail m-1", sender: "service@tesla.com", do: "회사 캘린더에 12/12 10:00 테슬라 서비스 센터 등록", undo: "그 일정 지우기" };
+    const a = await add(ev);
+    assert.equal(a.status, 201, a.text);
+    assert.equal(a.json.id, 1);
+    assert.equal((await add(ev)).json.skipped, "duplicate");
+    assert.equal((await add({ kind: "event", title: "x" })).status, 400);
+
+    let l = (await srv.api("GET", "/api/suggestions")).json;
+    assert.equal(l.items.length, 1);
+    assert.equal(l.items[0].state, "new");
+    assert.deepEqual(l.config, { max: 15, muteAfter: 2, waitHours: 24, undoMinutes: 60 });
+
+    // accept: a request in the inbox for the agent, the card stays while it can be undone
+    const ok = await srv.api("POST", "/api/suggestions/1", { act: "accept" });
+    assert.equal(ok.status, 201, ok.text);
+    assert.ok(ok.json.inboxId > 0);
+    const req = (await srv.api("GET", `/api/inbox/${ok.json.inboxId}`)).json;
+    assert.match(req.userRequest, /^pibot 제안 #1 실행 \(handy 로\)/);
+    assert.ok(req.userRequest.includes("테슬라 서비스 센터 등록"));
+    l = (await srv.api("GET", "/api/suggestions")).json;
+    assert.equal(l.items[0].state, "accepted");
+    assert.equal((await srv.api("POST", "/api/suggestions/1", { act: "accept" })).status, 409);
+
+    // undo within the hour: a request to undo it, the card gone
+    const un = await srv.api("POST", "/api/suggestions/1", { act: "undo" });
+    assert.equal(un.status, 201, un.text);
+    assert.match((await srv.api("GET", `/api/inbox/${un.json.inboxId}`)).json.userRequest, /되돌리기[\s\S]*그 일정 지우기/);
+    assert.equal((await srv.api("GET", "/api/suggestions")).json.items.length, 0);
+
+    // two dismissals of a kind from one sender mute it
+    for (const t of ["a", "b"]) {
+      const id = (await add({ kind: "parcel", title: t, sender: "Shop@x.com", do: "택배 등록" })).json.id;
+      assert.equal((await srv.api("POST", `/api/suggestions/${id}`, { act: "dismiss" })).status, 201);
+    }
+    assert.equal((await add({ kind: "parcel", title: "c", sender: "shop@x.com", do: "택배 등록" })).json.skipped, "muted");
+    assert.ok((await add({ kind: "event", title: "c", sender: "shop@x.com", do: "등록" })).json.id, "another kind from that sender still comes");
+
+    // the day's cap, set in one place
+    const c = await srv.api("POST", "/api/suggestions/config", { max: 4 });
+    assert.equal(c.json.max, 4);
+    assert.equal((await add({ kind: "event", title: "over", do: "등록" })).json.skipped, "capped");   // 4 posted today already
+    assert.equal((await srv.api("POST", "/api/suggestions/99", { act: "accept" })).status, 404);
+  } finally {
+    await srv.stop();
+  }
+});

@@ -23,6 +23,7 @@ mod serve;
 mod setup;
 mod shadow;
 mod standing;
+mod suggestions;
 mod sql;
 mod store;
 mod summary;
