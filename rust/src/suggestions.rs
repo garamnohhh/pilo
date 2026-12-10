@@ -6,7 +6,8 @@
 //!
 //! POST /api/suggestions {kind, title, detail?, when?, source?, sender?, agent?, do, undo?, key?, say?, link?, calendar?}
 //!   say = what pibot says in Talk (Korean, the bubble), title = the SUGGESTED line (English); link = the mail · message it
-//!   comes from (opened from the evidence line); calendar = where an event would go
+//!   comes from (opened from the evidence line); calendar = where an event would go; items = what a scan found
+//!   (pibot says them, #8106); kind info = said only, nothing to do
 //!   → {id} or {skipped: duplicate | muted | capped}
 //! GET  /api/suggestions → {items: open and recently accepted, config, today}
 //! POST /api/suggestions/{id} {act: accept | dismiss | undo, text?} → accept and undo become a request for the agent
@@ -71,7 +72,8 @@ async fn add(State(app): State<Shared>, raw: String) -> W {
     let kind = s(&b["kind"]);
     let title = s(&b["title"]);
     let what = s(&b["do"]);
-    if kind.is_empty() || title.trim().is_empty() || what.trim().is_empty() { return Err(bad(400, "kind, title and do are needed")); }
+    // #8106: 'info' says something with nothing to do (a parcel moved): no 'do' needed
+    if kind.is_empty() || title.trim().is_empty() || (what.trim().is_empty() && kind != "info") { return Err(bad(400, "kind, title and do are needed")); }
     let db = app.db.lock().unwrap();
     let mut list = all(&db);
     let key = { let k = s(&b["key"]); if k.is_empty() { format!("{kind}|{}", title.trim()) } else { k } };
@@ -89,6 +91,8 @@ async fn add(State(app): State<Shared>, raw: String) -> W {
     list.push(json!({ "id": id, "kind": kind, "title": title.trim(), "detail": s(&b["detail"]), "when": s(&b["when"]),
         "source": s(&b["source"]), "sender": sender, "agent": agent, "do": what.trim(), "undo": s(&b["undo"]), "key": key,
         "say": s(&b["say"]), "link": s(&b["link"]), "calendar": s(&b["calendar"]),
+        // #8106: what a scan found, one by one (a parcel: carrier · no · memo · source · state new | known | done | no-number), for pibot to say
+        "items": if b["items"].is_array() { b["items"].clone() } else { json!([]) },
         "state": "new", "at": now }));
     if list.len() > 300 { let cut = list.len() - 300; list.drain(..cut); }
     write(&db, "suggestions", &json!(list))?;
@@ -111,6 +115,7 @@ async fn act(State(app): State<Shared>, Path(id): Path<i64>, raw: String) -> W {
         s(&x["kind"]), s(&x["title"]), if s(&x["source"]).is_empty() { String::new() } else { format!(" · 출처 {}", s(&x["source"])) });
     let mut out = json!({ "id": id });
     match (what.as_str(), state) {
+        ("accept", "new") if x["kind"] == json!("info") => return Err(bad(409, "nothing to do on an info")),
         ("accept", "new") => {
             let r = insert_inbox(&db, &ask("실행", &s(&x["do"])), "", "user", None)?;
             list[i]["state"] = json!("accepted"); list[i]["doneAt"] = json!(now); list[i]["inboxId"] = r["id"].clone();

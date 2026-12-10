@@ -57,6 +57,17 @@ test("suggestions: post, list, accept, undo, dismiss, mute, cap, config", async 
     assert.equal(c.json.max, 4);
     assert.equal((await add({ kind: "event", title: "over", do: "등록" })).json.skipped, "capped");   // 4 posted today already
     assert.equal((await srv.api("POST", "/api/suggestions/99", { act: "accept" })).status, 404);
+
+    // #8106: a scan's parcels as items, said by pibot; an info has nothing to do and cannot be accepted
+    await srv.api("POST", "/api/suggestions/config", { max: 15 });
+    const pc = await add({ kind: "parcel", title: "Parcels · 1 new of 3", items: [{ carrier: "한진택배", no: "5239", state: "new" }, { carrier: "한진택배", no: "5238", state: "known" }], do: "parcel-track add 5239 whiff --carrier hanjin" });
+    const got = (await srv.api("GET", "/api/suggestions")).json.items.find((x) => x.id === pc.json.id);
+    assert.equal(got.items.length, 2);
+    assert.equal(got.items[0].state, "new");
+    const inf = await add({ kind: "info", title: "whiff out for delivery" });
+    assert.equal(inf.status, 201, inf.text);
+    assert.equal((await srv.api("POST", `/api/suggestions/${inf.json.id}`, { act: "accept" })).status, 409);
+    assert.equal((await srv.api("POST", `/api/suggestions/${inf.json.id}`, { act: "dismiss" })).status, 201);
   } finally {
     await srv.stop();
   }
