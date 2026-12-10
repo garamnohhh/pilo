@@ -38,7 +38,11 @@ test("suggestions: post, list, accept, undo, dismiss, mute, cap, config", async 
     const un = await srv.api("POST", "/api/suggestions/1", { act: "undo" });
     assert.equal(un.status, 201, un.text);
     assert.match((await srv.api("GET", `/api/inbox/${un.json.inboxId}`)).json.userRequest, /되돌리기[\s\S]*그 일정 지우기/);
-    assert.equal((await srv.api("GET", "/api/suggestions")).json.items.length, 0);
+    l = (await srv.api("GET", "/api/suggestions")).json;
+    assert.equal(l.items.length, 1, "undone: back as a suggestion");
+    assert.equal(l.items[0].state, "new");
+    assert.equal(l.items[0].undone, true);
+    assert.equal((await srv.api("POST", "/api/suggestions/1", { act: "dismiss" })).status, 201);
 
     // two dismissals of a kind from one sender mute it
     for (const t of ["a", "b"]) {

@@ -132,7 +132,8 @@ async fn act(State(app): State<Shared>, Path(id): Path<i64>, raw: String) -> W {
             if now - x["doneAt"].as_i64().unwrap_or(0) > mins * 60_000 { return Err(bad(409, "too late to undo")); }
             let how = { let u = s(&x["undo"]); if u.is_empty() { format!("방금 한 일을 되돌려: {}", s(&x["do"])) } else { u } };
             let r = insert_inbox(&db, &ask("되돌리기", &how), "", "user", None)?;
-            list[i]["state"] = json!("undone"); list[i]["undoneAt"] = json!(now);
+            // #8093: back as a suggestion to pick again (the design's Undone: 「Removed from Calendar」 and its buttons)
+            list[i]["state"] = json!("new"); list[i]["undone"] = json!(true); list[i]["undoneAt"] = json!(now);
             out["inboxId"] = r["id"].clone();
         }
         _ => return Err(bad(409, &format!("cannot {what} a suggestion that is {state}"))),
