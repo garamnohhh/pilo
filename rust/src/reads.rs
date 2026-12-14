@@ -278,13 +278,14 @@ async fn inbox(State(app): State<Shared>, Query(q): Q) -> Res {
          ORDER BY t.updated_at LIMIT 1) AS decision
      FROM inbox i
      WHERE ($2::bigint IS NULL OR i.id < $2)
+       AND NOT (i.status = 'replied' AND i.user_request LIKE '{ARRIVAL}%' AND NOT EXISTS (SELECT 1 FROM final_replies f WHERE f.inbox_id = i.id))
        AND ($3::text = '' OR EXISTS (
              SELECT 1 FROM tasks t JOIN agents a ON a.id = t.to_agent_id
              WHERE t.inbox_id = i.id AND a.name = $3)
            OR EXISTS (
              SELECT 1 FROM final_replies f JOIN agents a ON a.id = f.agent_id
              WHERE f.inbox_id = i.id AND a.name = $3))
-     ORDER BY i.id DESC LIMIT $1"#, leak = leak_sql());
+     ORDER BY i.id DESC LIMIT $1"#, leak = leak_sql(), ARRIVAL = crate::writes::ARRIVAL);
     let before: Option<i64> = before.and_then(|b| b.parse().ok());
     let db = app.db.lock().unwrap();
     let mut out = rows(&db, &sql, &[&limit, &before, &agent],
