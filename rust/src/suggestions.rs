@@ -13,6 +13,12 @@
 //! GET  /api/suggestions → {items: open and recently accepted, config, today}
 //! POST /api/suggestions/{id} {act: accept | dismiss | undo, text?} → accept and undo become a request for the agent
 //! POST /api/suggestions/config {max?, muteAfter?, waitHours?, undoMinutes?}
+//!
+//! #8185: a card comes ready. A general one that asks ('… 할까?', ends in '?') brings what it prepared: the draft in
+//! detail, the file in link, or items; a bare question is refused (the desk does the reading first). Accepting with
+//! 'always' keeps the kind and sender ('suggestionsAllowed'); a later one from the same kind and sender with a 'do'
+//! is accepted as it arrives (state accepted, auto) and pibot says it as done, with its undo.
+//! GET /api/suggestions/allowed → {kind|sender: at} · POST /api/suggestions/allowed {forget: key}
 
 use crate::serve::{db_err, exec, one, Res, Shared, K};
 use crate::writes::{bad, body, created, insert_inbox, s, W};
@@ -23,6 +29,7 @@ use serde_json::{json, Value};
 pub fn routes(r: Router<Shared>) -> Router<Shared> {
     r.route("/api/suggestions", get(list).post(add))
         .route("/api/suggestions/config", post(config))
+        .route("/api/suggestions/allowed", get(allowed).post(forget))
         .route("/api/suggestions/{id}", post(act))
 }
 
@@ -47,6 +54,13 @@ pub fn conf(db: &Connection) -> Value {
 fn all(db: &Connection) -> Vec<Value> { read(db, "suggestions").as_array().cloned().unwrap_or_default() }
 fn mutes(db: &Connection) -> serde_json::Map<String, Value> { read(db, "suggestionsMuted").as_object().cloned().unwrap_or_default() }
 fn mute_key(kind: &str, sender: &str) -> String { format!("{kind}|{}", sender.trim().to_lowercase()) }
+fn allows(db: &Connection) -> serde_json::Map<String, Value> { read(db, "suggestionsAllowed").as_object().cloned().unwrap_or_default() }
+/// #8185: a general suggestion that asks comes with what it prepared
+pub fn bare_question(kind: &str, say: &str, title: &str, detail: &str, link: &str, items: &Value) -> bool {
+    let asks = |t: &str| { let t = t.trim(); t.ends_with('?') || t.ends_with('？') };
+    kind == "general" && (asks(say) || (say.trim().is_empty() && asks(title)))
+        && detail.trim().is_empty() && link.trim().is_empty() && items.as_array().map(|a| a.is_empty()).unwrap_or(true)
+}
 
 /// what a card shows now: waiting ones not past their hours, accepted ones still undoable
 pub fn open(db: &Connection) -> Vec<Value> {
@@ -82,6 +96,9 @@ async fn add(State(app): State<Shared>, raw: String) -> W {
     if kind.is_empty() || title.trim().is_empty() || (what.trim().is_empty() && !sayonly) {
         return Err(bad(400, if kind == "info" { "an info needs a say, a title or an item" } else if kind == "general" { "a general one needs a say or a title" } else { "kind, title and do are needed" }));
     }
+    if bare_question(&kind, &s(&b["say"]), &title, &s(&b["detail"]), &s(&b["link"]), &b["items"]) {
+        return Err(bad(400, "a card comes ready: do the reading and the draft first, then put the draft in detail or the file in link (a bare question is not sent)"));
+    }
     let db = app.db.lock().unwrap();
     let mut list = all(&db);
     let key = { let k = s(&b["key"]); if k.is_empty() { format!("{kind}|{}", title.trim()) } else { k } };
@@ -102,10 +119,19 @@ async fn add(State(app): State<Shared>, raw: String) -> W {
         // #8106: what a scan found, one by one (a parcel: carrier · no · memo · source · state new | known | done | no-number), for pibot to say
         "items": if b["items"].is_array() { b["items"].clone() } else { json!([]) },
         "state": "new", "at": now }));
+    // #8185: allowed before for this kind and sender: accepted as it comes, said as done (with its undo)
+    let mut out = json!({ "id": id });
+    if !what.trim().is_empty() && !sender.is_empty() && allows(&db).contains_key(&mute_key(&kind, &sender)) {
+        let last = list.len() - 1;
+        let line = format!("pibot 제안 #{id} 실행 (항상 허락된 것, {agent} 로)\n\n{}\n\n제안: {kind} · {}", what.trim(), title.trim());
+        let r = insert_inbox(&db, &line, "", "user", None)?;
+        list[last]["state"] = json!("accepted"); list[last]["doneAt"] = json!(now); list[last]["inboxId"] = r["id"].clone(); list[last]["auto"] = json!(true);
+        out["accepted"] = json!(true); out["inboxId"] = r["id"].clone();
+    }
     if list.len() > 300 { let cut = list.len() - 300; list.drain(..cut); }
     write(&db, "suggestions", &json!(list))?;
     crate::reads::log_event(&db, "suggestion_added", &crate::writes::js_slice(&title, 60), None, None, None, &json!({ "id": id, "kind": kind })).map_err(db_err)?;
-    created(json!({ "id": id }))
+    created(out)
 }
 
 async fn act(State(app): State<Shared>, Path(id): Path<i64>, raw: String) -> W {
@@ -122,6 +148,12 @@ async fn act(State(app): State<Shared>, Path(id): Path<i64>, raw: String) -> W {
         s(&x["agent"]), if note.is_empty() { String::new() } else { format!("\n고쳐서: {note}") },
         s(&x["kind"]), s(&x["title"]), if s(&x["source"]).is_empty() { String::new() } else { format!(" · 출처 {}", s(&x["source"])) });
     let mut out = json!({ "id": id });
+    let what = if what == "always" {
+        // #8185: accept, and keep the kind and sender so the next one like it is not asked again
+        let sender = s(&x["sender"]);
+        if !sender.is_empty() { let mut m = allows(&db); m.insert(mute_key(&s(&x["kind"]), &sender), json!(now)); write(&db, "suggestionsAllowed", &Value::Object(m))?; }
+        "accept".to_string()
+    } else { what };
     match (what.as_str(), state) {
         ("accept", "new") if s(&x["do"]).trim().is_empty() => return Err(bad(409, "nothing to do on this one")),
         ("accept", "new") => {
@@ -154,6 +186,19 @@ async fn act(State(app): State<Shared>, Path(id): Path<i64>, raw: String) -> W {
     write(&db, "suggestions", &json!(list))?;
     crate::reads::log_event(&db, &format!("suggestion_{what}"), &crate::writes::js_slice(&s(&x["title"]), 60), None, None, out["inboxId"].as_i64(), &json!({ "id": id })).map_err(db_err)?;
     created(out)
+}
+
+async fn allowed(State(app): State<Shared>) -> Res {
+    let db = app.db.lock().unwrap();
+    Ok(Json(Value::Object(allows(&db))))
+}
+async fn forget(State(app): State<Shared>, raw: String) -> W {
+    let b = body(&raw)?;
+    let db = app.db.lock().unwrap();
+    let mut m = allows(&db);
+    m.remove(&s(&b["forget"]));
+    write(&db, "suggestionsAllowed", &Value::Object(m.clone()))?;
+    created(Value::Object(m))
 }
 
 async fn config(State(app): State<Shared>, raw: String) -> W {

@@ -80,10 +80,24 @@ test("suggestions: post, list, accept, undo, dismiss, mute, cap, config", async 
     const g1 = await add({ kind: "general", say: "오늘 비 와. 우산 챙겨." });
     assert.equal(g1.status, 201, g1.text);
     assert.equal((await srv.api("POST", `/api/suggestions/${g1.json.id}`, { act: "accept" })).status, 409);
-    const g2 = await add({ kind: "general", say: "테슬라 보험 다음 주 만기야. 갱신 메일 찾아 둘까?", do: "테슬라 보험 갱신 메일 찾아 요약", key: "tesla-insurance" });
+    const g2 = await add({ kind: "general", say: "테슬라 보험 다음 주 만기야. 갱신 메일 찾아 요약해 뒀어, 갱신 신청할까?", detail: "갱신료 82만원, 마감 12/21", do: "테슬라 보험 갱신 신청", key: "tesla-insurance" });
     assert.equal(g2.status, 201, g2.text);
     assert.ok((await srv.api("POST", `/api/suggestions/${g2.json.id}`, { act: "accept" })).json.inboxId > 0);
     assert.equal((await add({ kind: "general" })).status, 400);
+    // #8185: a card comes ready - a bare question is refused; with its draft (detail) or file (link) it goes
+    const bare = await add({ kind: "general", say: "보험 갱신 메일 찾아 둘까?", do: "찾기", key: "bare" });
+    assert.equal(bare.status, 400, bare.text);
+    assert.equal((await add({ kind: "general", say: "답장 써 놨어, 보낼까?", link: "/tmp/draft.md", do: "보내기", key: "ready-link" })).status, 201);
+    // 'always': accepted and kept; the next from the same kind and sender is accepted as it comes
+    const a1 = await add({ kind: "general", say: "회의록 정리해 뒀어, 팀 채널에 올릴까?", detail: "회의록 초안", do: "올리기", sender: "Team", key: "al-1" });
+    assert.ok((await srv.api("POST", `/api/suggestions/${a1.json.id}`, { act: "always" })).json.inboxId > 0);
+    assert.ok("general|team" in (await srv.api("GET", "/api/suggestions/allowed")).json);
+    const a2 = await add({ kind: "general", say: "다음 회의록도 정리해 뒀어, 올릴까?", detail: "초안 2", do: "올리기", sender: "team", key: "al-2" });
+    assert.equal(a2.json.accepted, true, a2.text);
+    assert.equal((await srv.api("GET", "/api/suggestions")).json.items.find((x) => x.id === a2.json.id).state, "accepted");
+    await srv.api("POST", "/api/suggestions/allowed", { forget: "general|team" });
+    const a3 = await add({ kind: "general", say: "또 정리해 뒀어, 올릴까?", detail: "초안 3", do: "올리기", sender: "team", key: "al-3" });
+    assert.notEqual(a3.json.accepted, true, a3.text);
   } finally {
     await srv.stop();
   }
