@@ -98,6 +98,25 @@ test("suggestions: post, list, accept, undo, dismiss, mute, cap, config", async 
     await srv.api("POST", "/api/suggestions/allowed", { forget: "general|team" });
     const a3 = await add({ kind: "general", say: "또 정리해 뒀어, 올릴까?", detail: "초안 3", do: "올리기", sender: "team", key: "al-3" });
     assert.notEqual(a3.json.accepted, true, a3.text);
+    // #8210: settled without the user - by id (resolve act or DELETE), by key or key prefix, or an 'until' gone by
+    await srv.api("POST", "/api/suggestions/config", { max: 100 });   // the day's cap is past by now
+    const open = async () => (await srv.api("GET", "/api/suggestions")).json.items.map((x) => x.id);
+    const r1 = await add({ kind: "event", title: "포럼 장소 확인", do: "장소 찾기", key: "prep-forum-1216", sender: "cal" });
+    assert.equal((await srv.api("POST", `/api/suggestions/${r1.json.id}`, { act: "resolve", text: "장소 채워짐" })).status, 201);
+    assert.ok(!(await open()).includes(r1.json.id));
+    assert.equal((await add({ kind: "event", title: "다른 일정", do: "x", key: "prep-b", sender: "cal" })).status, 201);   // not muted by a resolve
+    const r2 = await add({ kind: "info", say: "택배 이동", key: "parcel-77|이동" });
+    const r3 = await add({ kind: "info", say: "택배 출발", key: "parcel-77|출발" });
+    const byPre = await srv.api("POST", "/api/suggestions/resolve", { keyPrefix: "parcel-77|", why: "배송 완료" });
+    assert.deepEqual(byPre.json.resolved.sort(), [r2.json.id, r3.json.id].sort(), byPre.text);
+    const r4 = await add({ kind: "general", say: "회의 자료 챙겨 둠", key: "del-1" });
+    assert.equal((await srv.api("DELETE", `/api/suggestions/${r4.json.id}`)).status, 201);
+    assert.ok(!(await open()).includes(r4.json.id));
+    const r5 = await add({ kind: "general", say: "지난 일", key: "past-1", until: "2020-01-01T00:00:00Z" });
+    assert.ok(!(await open()).includes(r5.json.id));
+    const r6 = await add({ kind: "general", say: "다가올 일", key: "future-1", until: "2099-01-01" });
+    assert.ok((await open()).includes(r6.json.id));
+    assert.equal((await srv.api("POST", "/api/suggestions/resolve", {})).status, 400);
   } finally {
     await srv.stop();
   }

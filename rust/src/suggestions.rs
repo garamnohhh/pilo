@@ -30,7 +30,8 @@ pub fn routes(r: Router<Shared>) -> Router<Shared> {
     r.route("/api/suggestions", get(list).post(add))
         .route("/api/suggestions/config", post(config))
         .route("/api/suggestions/allowed", get(allowed).post(forget))
-        .route("/api/suggestions/{id}", post(act))
+        .route("/api/suggestions/resolve", post(resolve_key))
+        .route("/api/suggestions/{id}", post(act).delete(resolve_one))
 }
 
 fn now_ms() -> i64 { crate::sql::now_us() / 1000 }
@@ -69,7 +70,8 @@ pub fn open(db: &Connection) -> Vec<Value> {
     let wait = c["waitHours"].as_i64().unwrap_or(24) * 3_600_000;
     let undo = c["undoMinutes"].as_i64().unwrap_or(60) * 60_000;
     all(db).into_iter().filter(|x| match x["state"].as_str() {
-        Some("new") => now - x["at"].as_i64().unwrap_or(0) < wait,
+        // #8210: a nudge with an 'until' (its event's start, a parcel's day) goes when that has passed
+        Some("new") => now - x["at"].as_i64().unwrap_or(0) < wait && x["until"].as_i64().map_or(true, |u| now < u),
         Some("accepted") => now - x["doneAt"].as_i64().unwrap_or(0) < undo,
         _ => false,
     }).collect()
@@ -118,6 +120,7 @@ async fn add(State(app): State<Shared>, raw: String) -> W {
         "say": s(&b["say"]), "link": s(&b["link"]), "calendar": s(&b["calendar"]),
         // #8106: what a scan found, one by one (a parcel: carrier · no · memo · source · state new | known | done | no-number), for pibot to say
         "items": if b["items"].is_array() { b["items"].clone() } else { json!([]) },
+        "until": until(&b["until"]),
         "state": "new", "at": now }));
     // #8185: allowed before for this kind and sender: accepted as it comes, said as done (with its undo)
     let mut out = json!({ "id": id });
@@ -132,6 +135,45 @@ async fn add(State(app): State<Shared>, raw: String) -> W {
     write(&db, "suggestions", &json!(list))?;
     crate::reads::log_event(&db, "suggestion_added", &crate::writes::js_slice(&title, 60), None, None, None, &json!({ "id": id, "kind": kind })).map_err(db_err)?;
     created(out)
+}
+
+/// #8210: 'until' as ms or an ISO date-time ('2026-12-16T13:30:00+09:00', '2026-12-16'): null when none or unreadable
+fn until(v: &Value) -> Value {
+    if let Some(n) = v.as_i64() { return json!(n); }
+    let t = s(v); let t = t.trim();
+    if t.is_empty() { return Value::Null; }
+    chrono::DateTime::parse_from_rfc3339(t).map(|d| d.timestamp_millis())
+        .or_else(|_| chrono::NaiveDate::parse_from_str(t, "%Y-%m-%d").map(|d| d.and_hms_opt(23, 59, 59).unwrap().and_local_timezone(chrono::Local).unwrap().timestamp_millis()))
+        .map(|n| json!(n)).unwrap_or(Value::Null)
+}
+/// #8210: settled without the user (its reason gone: the place filled in, the parcel came): closed, nobody muted
+fn settle(x: &mut Value, why: &str, now: i64) { x["state"] = json!("resolved"); x["doneAt"] = json!(now); x["why"] = json!(why); }
+async fn resolve_one(State(app): State<Shared>, Path(id): Path<i64>) -> W {
+    let db = app.db.lock().unwrap();
+    let mut list = all(&db);
+    let Some(i) = list.iter().position(|x| x["id"].as_i64() == Some(id)) else { return Err(bad(404, &format!("suggestion {id} not found"))) };
+    if list[i]["state"] != json!("new") { return created(json!({ "id": id, "state": list[i]["state"].clone() })); }
+    settle(&mut list[i], "", now_ms());
+    write(&db, "suggestions", &json!(list))?;
+    created(json!({ "id": id, "state": "resolved" }))
+}
+/// #8210: POST {key} or {keyPrefix}, optional {why}: every waiting one it names is settled; the count comes back
+async fn resolve_key(State(app): State<Shared>, raw: String) -> W {
+    let b = body(&raw)?;
+    let (key, pre, why) = (s(&b["key"]), s(&b["keyPrefix"]), s(&b["why"]));
+    if key.is_empty() && pre.is_empty() { return Err(bad(400, "key or keyPrefix is needed")); }
+    let db = app.db.lock().unwrap();
+    let mut list = all(&db);
+    let now = now_ms();
+    let mut ids = vec![];
+    for x in list.iter_mut() {
+        let k = s(&x["key"]);
+        if x["state"] == json!("new") && ((!key.is_empty() && k == key) || (!pre.is_empty() && k.starts_with(&pre))) {
+            settle(x, &why, now); ids.push(x["id"].clone());
+        }
+    }
+    if !ids.is_empty() { write(&db, "suggestions", &json!(list))?; }
+    created(json!({ "resolved": ids }))
 }
 
 async fn act(State(app): State<Shared>, Path(id): Path<i64>, raw: String) -> W {
@@ -161,6 +203,7 @@ async fn act(State(app): State<Shared>, Path(id): Path<i64>, raw: String) -> W {
             list[i]["state"] = json!("accepted"); list[i]["doneAt"] = json!(now); list[i]["inboxId"] = r["id"].clone();
             out["inboxId"] = r["id"].clone();
         }
+        ("resolve", "new") => settle(&mut list[i], &note, now),
         ("dismiss", "new") => {
             list[i]["state"] = json!("dismissed"); list[i]["doneAt"] = json!(now);
             let sender = s(&x["sender"]);
