@@ -288,6 +288,15 @@ fn claude_file(cwd: &str, session: &str) -> Option<PathBuf> {
 fn mtime_ms(f: &Path) -> i64 { std::fs::metadata(f).ok().and_then(|m| m.modified().ok()).and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map(|d| d.as_millis() as i64).unwrap_or(0) }
 
 static BLOCKS_AT: Mutex<i64> = Mutex::new(0);
+/// #8170: when each blocked session was last given a check after a network or sleep error
+static RETRIED: Mutex<Option<HashMap<i64, i64>>> = Mutex::new(None);
+
+/// #8170: an API error from a lost network or a sleeping Mac clears only when the session writes again, and wakes
+/// wait while it is blocked: after 10 minutes in it, one check is sent, then at most one each 30 minutes
+pub fn retry_due(state: &str, why: &str, since: i64, last: i64, now: i64) -> bool {
+    state == "apierror" && Regex::new(r"(?i)ENOTFOUND|internet|DNS|went to sleep|connection|network|ECONNRESET|ETIMEDOUT").unwrap().is_match(why)
+        && now - since >= 10 * 60_000 && (last == 0 || now - last >= 30 * 60_000)
+}
 
 /// pumpBlocks: every 15 s, each session's own record: a lost sign-in, an API error, or no answer to a wake
 pub fn pump_blocks(app: &Shared) {
@@ -335,7 +344,24 @@ pub fn pump_blocks(app: &Shared) {
         }
     }
     blocks.retain(|id, _| seen.contains(id));
+    // #8170: a session stuck on a network or sleep error gets a check now and then (the way 'wake again' does)
+    let mut retry: Vec<(i64, String, String)> = Vec::new();
+    {
+        let mut rg = RETRIED.lock().unwrap();
+        let done = rg.get_or_insert_with(HashMap::new);
+        for r in &rs {
+            let id = r["id"].as_i64().unwrap();
+            if let Some(b) = blocks.get(&id) {
+                if retry_due(&b.state, &b.why, b.since, done.get(&id).copied().unwrap_or(0), now) { done.insert(id, now); retry.push((id, s(&r["name"]), s(&r["target"]))); }
+            } else { done.remove(&id); }
+        }
+    }
     drop(g);
+    for (id, name, target) in retry {
+        let ok = app.desk.prompt(&target, &t("wake.check", &[("agent", name.clone())]), false).is_ok();
+        let db = app.db.lock().unwrap();
+        let _ = log_event(&db, if ok { "wake_sent" } else { "wake_failed" }, &format!("{name}: 네트워크 · 잠자기 오류 뒤 확인 깨움"), Some(id), None, None, &json!({ "target": target, "retry": "apierror" }));
+    }
     for (id, name, rt, st, why, cleared) in changed {
         let word = words(&st, &rt, &why);
         let db = app.db.lock().unwrap();
@@ -368,4 +394,19 @@ pub fn pump_notice(app: &Shared) {
     *last = seen;
     drop(last);
     app.bell.changed();
+}
+
+#[cfg(test)]
+mod retry_tests {
+    use super::retry_due;
+    #[test]
+    fn network_errors_get_a_check_after_ten_minutes_then_each_half_hour() {
+        let m = 60_000;
+        assert!(retry_due("apierror", "Can't reach the API server — check your internet or DNS (ENOTFOUND)", 0, 0, 10 * m));
+        assert!(!retry_due("apierror", "ENOTFOUND", 0, 0, 9 * m));
+        assert!(!retry_due("apierror", "ENOTFOUND", 0, 20 * m, 40 * m));
+        assert!(retry_due("apierror", "API Error: Your computer went to sleep mid-response", 0, 10 * m, 40 * m));
+        assert!(!retry_due("apierror", "overloaded_error", 0, 0, 60 * m));
+        assert!(!retry_due("login", "ENOTFOUND", 0, 0, 60 * m));
+    }
 }
