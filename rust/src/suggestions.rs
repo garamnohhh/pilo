@@ -155,6 +155,7 @@ async fn resolve_one(State(app): State<Shared>, Path(id): Path<i64>) -> W {
     if list[i]["state"] != json!("new") { return created(json!({ "id": id, "state": list[i]["state"].clone() })); }
     settle(&mut list[i], "", now_ms());
     write(&db, "suggestions", &json!(list))?;
+    crate::reads::log_event(&db, "suggestion_resolve", &crate::writes::js_slice(&s(&list[i]["title"]), 60), None, None, None, &json!({ "id": id })).map_err(db_err)?;
     created(json!({ "id": id, "state": "resolved" }))
 }
 /// #8210: POST {key} or {keyPrefix}, optional {why}: every waiting one it names is settled; the count comes back
@@ -172,7 +173,10 @@ async fn resolve_key(State(app): State<Shared>, raw: String) -> W {
             settle(x, &why, now); ids.push(x["id"].clone());
         }
     }
-    if !ids.is_empty() { write(&db, "suggestions", &json!(list))?; }
+    if !ids.is_empty() {
+        write(&db, "suggestions", &json!(list))?;
+        crate::reads::log_event(&db, "suggestion_resolve", &key, None, None, None, &json!({ "ids": ids, "keyPrefix": pre })).map_err(db_err)?;
+    }
     created(json!({ "resolved": ids }))
 }
 

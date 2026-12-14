@@ -69,8 +69,10 @@ fn missing(db: &Connection, id: i64) -> Response {
         nothing was saved, so keep your report and file it again once you reach the right instance.", db.path().unwrap_or(""), std::process::id()))
 }
 
-/// #8220: pibot's arrival requests (#8190) start so; one that ends with nothing put up goes quiet (no reply, no desk)
+/// #8220: pibot's arrival requests (#8190) start so, and (#8222) the 3-hourly look ahead (#8185); one that ends with
+/// nothing put up or closed goes quiet (no reply, no desk)
 pub const ARRIVAL: &str = "도착 처리 (실시간";
+pub const LOOKAHEAD: &str = "pibot 앞서 챙기기";
 
 pub fn insert_inbox(db: &Connection, request: &str, cwd: &str, source: &str, schedule: Option<i64>) -> Result<Value, Response> {
     if request.trim().is_empty() { return Err(bad(400, "empty request")); }
@@ -223,9 +225,9 @@ async fn save_result(State(app): State<Shared>, Path(id): Path<i64>, raw: String
     // #8220: an arrival that put nothing up (no suggestion since its task began) ends here: answered with no reply,
     // so the desk is not woken and nothing shows; the result stays in the log. One that put something up goes on as any
     if status == "done" { if let Some(ib) = inbox_id {
-        let quiet = one(&db, "SELECT 1 AS q FROM inbox i JOIN tasks t ON t.inbox_id = i.id WHERE i.id = $1 AND t.id = $2 AND i.user_request LIKE $3 || '%'
+        let quiet = one(&db, "SELECT 1 AS q FROM inbox i JOIN tasks t ON t.inbox_id = i.id WHERE i.id = $1 AND t.id = $2 AND (i.user_request LIKE $3 || '%' OR i.user_request LIKE $4 || '%')
             AND NOT EXISTS (SELECT 1 FROM tasks o WHERE o.inbox_id = i.id AND o.status NOT IN ('done', 'failed'))
-            AND NOT EXISTS (SELECT 1 FROM events e WHERE e.type = 'suggestion_added' AND e.created_at >= t.created_at)", &[&ib, &id, &ARRIVAL], &[]).map_err(db_err)?.is_some();
+            AND NOT EXISTS (SELECT 1 FROM events e WHERE e.type IN ('suggestion_added', 'suggestion_resolve') AND e.created_at >= t.created_at)", &[&ib, &id, &ARRIVAL, &LOOKAHEAD], &[]).map_err(db_err)?.is_some();
         if quiet {
             exec(&db, "UPDATE inbox SET status = 'replied', updated_at = now() WHERE id = $1", &[&ib]).map_err(db_err)?;
             log_event(&db, "arrival_quiet", &js_slice(&result, 60), agent_id, Some(id), Some(ib), &json!({})).map_err(db_err)?;
