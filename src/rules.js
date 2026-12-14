@@ -180,6 +180,11 @@ ${roster}
 - **A picture only when it is quicker than words**: a flow, a structure, an order or a comparison goes in a
   \`\`\`mermaid code block (pibot's preview draws it). About ten nodes at most, labels in the user's language;
   anything else stays prose and tables. A large figure for a document is still an HTML page (diagram-design).
+- **Stuck in ego-browser on a step only the user can take** (a passkey, a QR, another device's approval, a bank
+  check): hand over that step alone. \`handOffTaskSpace\`, then \`pilo api POST /api/suggestions\` with
+  \`{"kind":"takeover","say":"<the one step, in the user's words>","do":"takeOverTaskSpace <space id> and carry on with
+  task <N>","agent":"<you>","key":"takeover-<N>"}\`, and wait: the user's 끝났어 comes back as a request to carry on.
+  Logins, security steps and captchas you can pass yourself are not handed over.
 - What you checked, the commands you ran and the files you read belong in the log, not the report:
   \`--log "…"\` on \`pilo done\`, or \`runLog\` in the full form.
 - Put changed files in \`artifacts\` — the pilo app opens them as diffs.
@@ -301,6 +306,10 @@ ${roster}
 - **\`pmResult\` 는 그대로 읽힐 글로 쓴다**: 결론 먼저, 그다음 바뀐 것·남은 것·결정할 것. 짧고 담백하게, 20줄 이하, 인사말 없이.
 - **글보다 그림이 빠를 때만 그림**: 흐름 · 구조 · 순서 · 비교는 \`\`\`mermaid 코드 블록으로(pibot 미리보기가 그림으로 보여 줌).
   노드 10개 안팎, 라벨은 사용자 언어로. 그 밖은 지금처럼 글 · 표. 문서용 큰 그림은 지금처럼 HTML 한 장(diagram-design).
+- **ego 브라우저에서 사용자만 할 수 있는 단계에 막히면**(패스키 · QR · 다른 기기 승인 · 은행 인증) 그 단계만 넘긴다.
+  \`handOffTaskSpace\` 뒤 \`pilo api POST /api/suggestions\` 로 \`{"kind":"takeover","say":"<그 한 단계, 사용자 말로>","do":"takeOverTaskSpace
+  <space id> 하고 task <N> 이어서","agent":"<나>","key":"takeover-<N>"}\` 를 올리고 기다린다. 사용자의 '끝났어'가 이어 하라는 요청으로 돌아온다.
+  스스로 넘길 수 있는 로그인 · 보안 단계 · 캡차는 넘기지 않는다.
 - 확인한 파일·실행한 명령·읽은 것은 보고가 아니라 로그로: \`pilo done\` 의 \`--log "…"\`, 또는 \`runLog\`. 변경한 파일은 \`artifacts\`.
 - \`.env*\`, token, credential 은 만들거나 노출하지 않는다.
 ${extra}`
