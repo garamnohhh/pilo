@@ -35,8 +35,9 @@ async fn create(State(app): State<Shared>, raw: String) -> W {
     let next = next_run(&cadence, weekdays, now_us(), None).map_err(|e| bad(400, &e))?;
     let on_miss = if b["onMiss"] == "skip" { "skip" } else { "run" };
     let name = { let n = s(&b["name"]); if n.is_empty() { crate::writes::js_slice(&request, 40) } else { n } };
-    exec(&db, "INSERT INTO schedules (name, to_agent_id, request, cadence, weekdays_only, on_miss, next_run_at, created_at, updated_at)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, now(), now())", &[&name, &agent["id"].as_i64(), &request, &cadence, &weekdays, &on_miss, &next]).map_err(db_err)?;
+    let kind = if b["kind"] == "background" { "background" } else { "request" };   // #8224
+    exec(&db, "INSERT INTO schedules (name, to_agent_id, request, cadence, weekdays_only, on_miss, next_run_at, kind, created_at, updated_at)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, now(), now())", &[&name, &agent["id"].as_i64(), &request, &cadence, &weekdays, &on_miss, &next, &kind]).map_err(db_err)?;
     let id = db.last_insert_rowid();
     log_event(&db, "schedule_created", &format!("schedule → {}", s(&agent["name"])), agent["id"].as_i64(), None, None,
         &json!({ "id": id, "cadence": cadence, "nextRunAt": iso_ms(next) })).map_err(db_err)?;
@@ -69,9 +70,10 @@ async fn set(State(app): State<Shared>, Path(id): Path<i64>, raw: String) -> W {
     }
     let retime = enabled && (cur["enabled"] != true || cadence != s(&cur["cadence"]) || weekdays != (cur["weekdays_only"] == true));
     let next = if retime { next_run(&cadence, weekdays, now_us(), cur["last_run_at"].as_i64()).map_err(|e| bad(400, &e))? } else { cur["next_run_at"].as_i64().unwrap_or(0) };
+    let kind = if b["kind"] == "background" || b["kind"] == "request" { s(&b["kind"]) } else { s(&cur["kind"]) };   // #8224
     exec(&db, "UPDATE schedules SET name = $2, to_agent_id = $3, request = $4, cadence = $5, weekdays_only = $6,
-       on_miss = $7, enabled = $8, next_run_at = $9, fail_count = CASE WHEN $8 THEN 0 ELSE fail_count END, updated_at = now() WHERE id = $1",
-        &[&id, &name, &to, &request, &cadence, &weekdays, &on_miss, &enabled, &next]).map_err(db_err)?;
+       on_miss = $7, enabled = $8, next_run_at = $9, kind = $10, fail_count = CASE WHEN $8 THEN 0 ELSE fail_count END, updated_at = now() WHERE id = $1",
+        &[&id, &name, &to, &request, &cadence, &weekdays, &on_miss, &enabled, &next, &kind]).map_err(db_err)?;
     created(json!({ "id": id.to_string(), "name": name, "toAgentId": to.map(|x| x.to_string()), "cadence": cadence, "weekdaysOnly": weekdays,
         "onMiss": on_miss, "enabled": enabled, "nextRunAt": iso_ms(next) }))
 }
@@ -108,6 +110,14 @@ fn run(db: &Connection, sc: &Value) -> Result<String, String> {
         }
     }
     let request = s(&sc["request"]);
+    // #8224: a background job (pibot's look ahead): a task with no inbox request, nothing shown, the desk not woken
+    if sc["kind"] == "background" {
+        let task = crate::writes::insert_background_task(db, sc["toAgentId"].as_i64(), &s(&sc["name"]), &request).map_err(|e| crate::writes::error_text(e))?;
+        let next = next_run(&cadence, weekdays, now, Some(now))?;
+        exec(db, "UPDATE schedules SET last_task_id = $2, last_run_at = now(), next_run_at = $3, updated_at = now() WHERE id = $1", &[&id, &Some(task), &next]).map_err(|e| e.to_string())?;
+        log_event(db, "schedule_fired", &format!("{} → {}", s(&sc["name"]), s(&sc["agent"])), sc["toAgentId"].as_i64(), Some(task), None, &json!({ "scheduleId": id, "background": true })).map_err(|e| e.to_string())?;
+        return Ok(format!("task {task} (background)"));
+    }
     let inbox = insert_inbox(db, &request, "", "schedule", Some(id)).map_err(|e| crate::writes::error_text(e))?["id"].as_i64().unwrap();
     let to = sc["toAgentId"].as_i64();
     let desk = one(db, "SELECT role FROM agents WHERE id = $1", &[&to], &[]).map_err(|e| e.to_string())?;
@@ -123,9 +133,9 @@ fn run(db: &Connection, sc: &Value) -> Result<String, String> {
 /// pumpSchedules: whatever came due, even while the machine slept
 pub fn pump(app: &Shared) {
     let due = { let db = app.db.lock().unwrap(); rows(&db, r#"SELECT s.id, s.name, s.request, s.cadence, s.on_miss AS "onMiss", s.next_run_at AS "nextRunAt",
-       s.last_task_id AS "lastTaskId", s.to_agent_id AS "toAgentId", a.name AS agent, s.weekdays_only AS "weekdaysOnly"
+       s.last_task_id AS "lastTaskId", s.to_agent_id AS "toAgentId", a.name AS agent, s.weekdays_only AS "weekdaysOnly", s.kind
      FROM schedules s JOIN agents a ON a.id = s.to_agent_id
-     WHERE s.kind = 'request' AND s.enabled AND s.next_run_at <= now() ORDER BY s.next_run_at LIMIT 5"#, &[], &[("weekdaysOnly", K::Bool), ("nextRunAt", K::Plain)]).unwrap_or_default() };
+     WHERE s.kind IN ('request', 'background') AND s.enabled AND s.next_run_at <= now() ORDER BY s.next_run_at LIMIT 5"#, &[], &[("weekdaysOnly", K::Bool), ("nextRunAt", K::Plain)]).unwrap_or_default() };
     for sc in due {
         let db = app.db.lock().unwrap();
         if let Err(e) = run(&db, &sc) {

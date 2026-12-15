@@ -14,6 +14,7 @@ pub fn routes(r: Router<Shared>) -> Router<Shared> {
         .route("/api/notes", post(create_note))
         .route("/api/inbox/{id}/tasks", post(create_task))
         .route("/api/inbox/{id}/reply", post(save_reply))
+        .route("/api/tasks/background", post(background))
         .route("/api/tasks/{id}/result", post(save_result))
         .route("/api/tasks/{id}/progress", post(progress))
         .route("/api/tasks/{id}/hold", post(hold))
@@ -131,6 +132,25 @@ async fn create_task(State(app): State<Shared>, Path(inbox): Path<i64>, raw: Str
     let b = body(&raw)?;
     let db = app.db.lock().unwrap();
     created(insert_task(&db, inbox, &b)?)
+}
+
+/// #8224: a task with no request in the inbox - pibot's own work (arrivals, the look ahead): the agent is woken and
+/// reports as for any task, but nothing shows in the inbox and the desk is not woken by its result. What it puts up
+/// goes to pibot through the suggestions
+pub fn insert_background_task(db: &Connection, to: Option<i64>, title: &str, request: &str) -> Result<i64, Response> {
+    if request.trim().is_empty() { return Err(bad(400, "empty request")); }
+    let a = one(db, "SELECT id, name, role FROM agents WHERE id = $1 AND archived_at IS NULL", &[&to], &[]).map_err(db_err)?.ok_or_else(|| bad(400, "target agent not found"))?;
+    if a["role"] == "system" || a["role"] == "pilo" { return Err(bad(400, "a background task goes to an agent that works, not the desk or a system agent")); }
+    exec(db, "INSERT INTO tasks (inbox_id, to_agent_id, title, request, created_at, updated_at) VALUES (NULL, $1, $2, $3, now(), now())", &[&to, &title, &request]).map_err(db_err)?;
+    let id = db.last_insert_rowid();
+    log_event(db, "task_created", if title.is_empty() { "background task" } else { title }, to, Some(id), None, &json!({ "request": request, "background": true })).map_err(db_err)?;
+    Ok(id)
+}
+async fn background(State(app): State<Shared>, raw: String) -> W {
+    let b = body(&raw)?;
+    let to = b["toAgentId"].as_i64().or_else(|| s(&b["toAgentId"]).parse().ok());
+    let db = app.db.lock().unwrap();
+    created(json!({ "id": insert_background_task(&db, to, &text_of(&b["title"]), &text_of(&b["request"]))?, "background": true }))
 }
 
 pub fn insert_task(db: &Connection, inbox: i64, b: &Value) -> Result<Value, Response> {
