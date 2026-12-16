@@ -391,11 +391,27 @@ fn pump_holding(app: &Shared) {
         let id = task["id"].as_i64().unwrap_or(0);
         let hold_event = task["hold_event"].as_i64().unwrap_or(0);
         let vars = [("id", id.to_string()), ("agent", s(&task["name"])), ("note", s(&task["note"]))];
-        let woken = q1(app, "SELECT 1 AS y FROM events WHERE task_id = $1 AND type = 'task_hold_due' AND id > $2", &[&id, &hold_event]).is_some();
-        if !woken && !s(&task["pane"]).is_empty() {
+        // #8361: a due wake that met a dialog (promo #8344 on 12/16, its 17:00 post missed by 1 h 48 m) goes again each
+        // tick until it lands, the dialog failure kept to one line by wake_failed; other failures (session gone, parked,
+        // coalesced) keep the old once. Woken once is once: a landed due wake never goes again for this hold.
+        // The failure row is written before the due event, so it is looked for after the hold, not after the due event
+        let due_ev = q1(app, "SELECT id, payload->>'woken' AS woken FROM events WHERE task_id = $1 AND type = 'task_hold_due' AND id > $2 ORDER BY id DESC LIMIT 1", &[&id, &hold_event]);
+        let retry = due_ev.as_ref().is_some_and(|d| !(d["woken"] == true || d["woken"] == 1 || d["woken"] == "true")
+            && q1(app, "SELECT 1 AS y FROM events WHERE task_id = $1 AND type = 'wake_failed' AND id > $2 AND payload->>'code' = 'PANE_IN_DIALOG'
+                AND id = (SELECT max(x.id) FROM events x WHERE x.task_id = $1 AND x.type IN ('wake_failed', 'wake_sent', 'wake_parked', 'wake_coalesced', 'wake_suppressed'))",
+                &[&id, &hold_event]).is_some());
+        if (due_ev.is_none() || retry) && !s(&task["pane"]).is_empty() {
             let agent = json!({ "id": task["agent_id"], "name": task["name"], "pane": task["pane"], "runtime": task["runtime"] });
-            let ok = wake(app, &agent, &t("wake.holdDue", &vars), Some(id), task["inbox_id"].as_i64());
-            ev(app, "task_hold_due", &t("event.holdDue", &[("id", id.to_string())]), task["agent_id"].as_i64(), Some(id), task["inbox_id"].as_i64(), json!({ "woken": ok }));
+            let due = task["due"].as_i64().unwrap_or(now);
+            let late = (now - due) / 60_000_000;
+            let mut msg = t("wake.holdDue", &vars);
+            if retry && late >= 5 { msg += &t("wake.holdLate", &[("due", kst_hm(due)), ("min", late.to_string())]); }
+            let ok = wake(app, &agent, &msg, Some(id), task["inbox_id"].as_i64());
+            match (&due_ev, ok) {
+                (Some(d), true) => { db(app, |c| { let _ = crate::serve::exec(c, "UPDATE events SET payload = json_set(payload, '$.woken', json('true'), '$.late', $2) WHERE id = $1", &[&d["id"].as_i64(), &late]); }); }
+                (Some(_), false) => {}
+                (None, _) => ev(app, "task_hold_due", &t("event.holdDue", &[("id", id.to_string())]), task["agent_id"].as_i64(), Some(id), task["inbox_id"].as_i64(), json!({ "woken": ok })),
+            }
         }
         let held_for = task["held_us"].as_i64().unwrap_or(0);   // a plain number: a column named like a time comes back as one
         if held_for < long { continue; }

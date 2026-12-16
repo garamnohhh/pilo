@@ -262,6 +262,26 @@ scenario("a hold's time up wakes its agent once; held long past it, PILO is told
   assert.equal((await events(srv, "task_hold_long")).length, 1, "PILO once");
 });
 
+// #8361: promo #8344's due wake met a dialog at 16:55 and never went again; its 17:00 post was missed by 1 h 48 m
+scenario("a hold's due wake that meets a dialog goes again once the dialog closes, once (#8361)", { env: { PILO_STALL_MIN: "60" } }, async (srv) => {
+  const t = await team(srv);
+  await srv.api("POST", `/api/agents/${t.ids.pm}/limited`, { until: new Date(Date.now() + 3600e3).toISOString() });
+  const { task } = await taskFor(srv, t.ids.pm);
+  const h = await srv.api("POST", `/api/tasks/${task}/hold`, { note: "post at 17:00", minutes: 0.02 });
+  assert.equal(h.status, 201, h.text);
+  t.set({ screens: { "w1:p2": "Select model\n\n  1. Opus\n  2. Sonnet\n\nEnter to confirm · Esc to cancel" } });
+  await srv.api("POST", `/api/agents/${t.ids.pm}/limited`, { until: null });
+  await srv.waitFor(async () => (await events(srv, "task_hold_due")).length, { what: "due wake tried", ms: 15000 });
+  await ticks(3);
+  assert.equal(srv.prompts(t.pane.pm).filter((m) => m.startsWith("[pilo:hold]")).length, 0, "nothing typed into the dialog");
+  assert.equal((await events(srv, "wake_failed")).length, 1, "the dialog is one line");
+  t.set({ screens: {} });
+  await srv.waitFor(() => srv.prompts(t.pane.pm).some((m) => m.startsWith("[pilo:hold]") && m.includes(`#${task}`)), { what: "due wake after the dialog", ms: 15000 });
+  await ticks(6);
+  assert.equal(srv.prompts(t.pane.pm).filter((m) => m.startsWith("[pilo:hold]")).length, 1, "once");
+  assert.equal((await events(srv, "task_hold_due")).length, 1, "one due event, marked woken");
+});
+
 scenario("registering a worker tells its PM and the desk their instructions changed", {}, async (srv) => {
   const t = await team(srv);
   await srv.waitFor(() => srv.prompts(t.pane.pm, { all: true }).some((m) => m.startsWith("[pilo:rules]")), { what: "pm told" });
