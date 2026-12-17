@@ -300,6 +300,11 @@ async fn inbox(State(app): State<Shared>, Query(q): Q) -> Res {
             r["chainOpen"] = json!(open);
         }
     }
+    // #8436: done here, but the result landed on a request this one follows → doneIn {id, at}, so it does not look left open
+    for r in out.iter_mut() {
+        let idle = r["openCount"].as_i64() == Some(0) && r["chainOpen"].as_i64() == Some(0);
+        r["doneIn"] = if idle { done_in(&db, r["id"].as_i64().unwrap_or(0)).map_err(db_err)?.unwrap_or(Value::Null) } else { Value::Null };
+    }
     if !with_replies {
         for r in out.iter_mut() {
             let has = !r["finalReply"].is_null();
@@ -308,6 +313,26 @@ async fn inbox(State(app): State<Shared>, Query(q): Q) -> Res {
         }
     }
     Ok(Json(Value::Array(out)))
+}
+
+/// #8436 the request `id` follows (and the ones those follow) that got a reply after `id` was asked and after `id`'s own
+/// last reply, from a task started after `id` was asked: that task was filed under the earlier one while answering `id`,
+/// so its result is there (an earlier request that only finished its own older work later is not this). The newest
+fn done_in(db: &rusqlite::Connection, id: i64) -> rusqlite::Result<Option<Value>> {
+    let (mut up, mut cur) = (Vec::new(), id);
+    for _ in 0..50 {
+        let req = one(db, "SELECT user_request AS req FROM inbox WHERE id = $1", &[&cur], &[])?;
+        match req.and_then(|r| follow_of(r["req"].as_str().unwrap_or(""))) { Some(p) if p < cur => { up.push(p); cur = p; } _ => break }
+    }
+    if up.is_empty() { return Ok(None); }
+    let list = up.iter().map(i64::to_string).collect::<Vec<_>>().join(",");
+    one(db, &format!(r#"SELECT f.inbox_id AS id, f.created_at AS at FROM final_replies f
+        WHERE f.inbox_id IN ({list})
+          AND f.created_at > (SELECT i.created_at FROM inbox i WHERE i.id = $1)
+          AND f.created_at > coalesce((SELECT max(o.created_at) FROM final_replies o WHERE o.inbox_id = $1), 0)
+          AND EXISTS (SELECT 1 FROM tasks t WHERE t.inbox_id = f.inbox_id AND t.created_at < f.created_at
+                        AND t.created_at > (SELECT i.created_at FROM inbox i WHERE i.id = $1))
+        ORDER BY f.created_at DESC LIMIT 1"#), &[&id], &[("at", K::Time)])
 }
 
 /// "follow-up to in-N - …" (or "in-N 이어서 - …") → N
@@ -608,6 +633,30 @@ mod tests {
         f.sort();
         assert_eq!(f, vec![(11, Some(10), 1), (12, Some(11), 1), (13, Some(10), 0)]);
         assert_eq!(chain(10, &f), (Some(12), 2));
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn a_result_on_the_request_it_follows_shows_where_it_finished() {
+        let path = std::env::temp_dir().join(format!("pilo-donein-{}.sqlite", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let db = crate::store::fresh(&path).unwrap();
+        // in-21 follows in-20; in-22 follows in-21 and was asked at 300, answered 'on it' at 310; the work's result went
+        // on in-21 at 400. in-23 follows in-22 and got its own answer after everything
+        db.execute_batch("INSERT INTO inbox (id, user_request, status, created_at) VALUES (20, 'a', 'replied', 100),
+              (21, 'follow-up to in-20 - b', 'replied', 200), (22, 'follow-up to in-21 - c', 'replied', 300), (23, 'follow-up to in-22 - d', 'replied', 500);
+            INSERT INTO final_replies (inbox_id, body, created_at) VALUES (20, 'x', 150), (21, 'y', 210), (22, 'on it', 310), (21, 'result', 400), (23, 'z', 510);
+            INSERT INTO tasks (inbox_id, status, created_at) VALUES (20, 'done', 110), (21, 'done', 205), (21, 'done', 320);").unwrap();
+        let d = done_in(&db, 22).unwrap().unwrap();
+        assert_eq!(d["id"], 21);
+        assert!(done_in(&db, 21).unwrap().is_none(), "in-20 answered before in-21 was asked");
+        assert!(done_in(&db, 23).unwrap().is_none(), "in-23's own answer is the newest");
+        assert!(done_in(&db, 20).unwrap().is_none(), "follows nothing");
+        // in-30 was still at its own work when in-31 (a side question, answered) came; in-30's later result is its own
+        db.execute_batch("INSERT INTO inbox (id, user_request, status, created_at) VALUES (30, 'e', 'replied', 600), (31, 'follow-up to in-30 - f', 'replied', 700);
+            INSERT INTO tasks (inbox_id, status, created_at) VALUES (30, 'done', 610);
+            INSERT INTO final_replies (inbox_id, body, created_at) VALUES (31, 'g', 710), (30, 'h', 800);").unwrap();
+        assert!(done_in(&db, 31).unwrap().is_none(), "in-30's late answer is its own older work, not in-31's");
         let _ = std::fs::remove_file(&path);
     }
 }
