@@ -42,6 +42,7 @@ pilo send <agentId> N "the request, in full"
 pilo reply N "what the user should read"
 pilo reply N "a short lead" --with-results   # the lead, with each PM's result under it
 pilo send <agentId> N --file <path>    # long text from a file — no $(cat …), which the shell has to expand
+pilo move <taskId> N             # a task sent under the wrong request: it and its sub-tasks to request N, results land there
 pilo ask T "what the user needs to decide or do"   # speak to the user about blocked task T — not an answer
 pilo api POST /api/notes '{"body":"something they should know"}'   # speak first — no question above it
 pilo blocked                     # every task still waiting on the user

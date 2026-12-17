@@ -195,6 +195,26 @@ scenario("a finished task tells the desk its results are in", {}, async (srv) =>
   await srv.waitFor(() => srv.prompts(t.pane.desk).some((m) => m.includes(`[pilo:result] results in for #${inbox}`)), { what: "result wake" });
 });
 
+// #8368: reel work made under a finance request kept landing in that thread; moved, its result goes to the new one
+scenario("a task moved to another request sends its result there (#8368)", {}, async (srv) => {
+  const t = await team(srv);
+  const { task, inbox } = await taskFor(srv, t.ids.pm, "finance");
+  await woken(srv, t);
+  const reel = (await srv.api("POST", "/api/inbox", { userRequest: "reel" })).json.id;
+  const sub = await srv.api("POST", `/api/inbox/${inbox}/tasks`, { toAgentId: t.ids.worker, request: "cut", parentTaskId: task });
+  const m = await srv.api("POST", `/api/tasks/${task}/move`, { inboxId: `in-${reel}` });
+  assert.equal(m.status, 201, m.text);
+  assert.equal(String(m.json.from), String(inbox));
+  assert.equal(String((await srv.api("GET", `/api/tasks/${task}`)).json.inboxId), String(reel));
+  if (sub.status === 201) assert.ok(m.json.moved >= 2, "the task under it goes too");
+  assert.equal((await srv.api("POST", `/api/tasks/${task}/move`, { inboxId: 999999 })).status, 404, "no such request");
+  if (sub.status === 201) await srv.api("POST", `/api/tasks/${sub.json.id}/result`, { status: "done", pmResult: "cut" });
+  await srv.api("POST", `/api/tasks/${task}/result`, { status: "done", pmResult: "done" });
+  await srv.waitFor(() => srv.prompts(t.pane.desk).some((m) => m.includes(`[pilo:result] results in for #${reel}`)), { what: "result on the new request" });
+  assert.ok(!srv.prompts(t.pane.desk).some((m) => m.includes(`results in for #${inbox}`)), "not on the old one");
+  assert.equal((await events(srv, "task_moved")).length, 1);
+});
+
 scenario("a session that comes back starts the wake clock over", {}, async (srv) => {
   const t = await team(srv, { fail: { "w1:p2": "boom" } });
   const { task } = await taskFor(srv, t.ids.pm);

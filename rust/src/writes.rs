@@ -19,6 +19,7 @@ pub fn routes(r: Router<Shared>) -> Router<Shared> {
         .route("/api/tasks/{id}/progress", post(progress))
         .route("/api/tasks/{id}/hold", post(hold))
         .route("/api/tasks/{id}/resume", post(resume))
+        .route("/api/tasks/{id}/move", post(move_task))
         .route("/api/tasks/{id}/ask", post(ask))
         .route("/api/tasks/{id}/answer", post(answer))
         .route("/api/agents/{id}/limited", post(limited))
@@ -303,6 +304,28 @@ async fn resume(State(app): State<Shared>, Path(id): Path<i64>) -> W {
     exec(&db, "UPDATE tasks SET status = 'queued', hold_note = '', updated_at = now() WHERE id = $1", &[&id]).map_err(db_err)?;
     log_event(&db, "task_resumed", &t("event.resumed", &[("id", id.to_string())]), task["to_agent_id"].as_i64(), Some(id), task["inbox_id"].as_i64(), &json!({})).map_err(db_err)?;
     created(json!({ "id": id, "status": "queued" }))
+}
+
+/// #8368: a task (and the tasks under it) moved to another request, so what comes back from it now lands there: the reel
+/// work made under a finance request (in-7338) kept surfacing in that thread. What already came back stays where it is
+async fn move_task(State(app): State<Shared>, Path(id): Path<i64>, raw: String) -> W {
+    let b = body(&raw)?;
+    let to = b["inboxId"].as_i64().or_else(|| s(&b["inboxId"]).trim_start_matches("in-").parse().ok()).ok_or_else(|| bad(400, "say which request: inboxId"))?;
+    let db = app.db.lock().unwrap();
+    let task = one(&db, "SELECT id, inbox_id, to_agent_id FROM tasks WHERE id = $1", &[&id], &[]).map_err(db_err)?.ok_or_else(|| missing(&db, id))?;
+    if one(&db, "SELECT id FROM inbox WHERE id = $1", &[&to], &[]).map_err(db_err)?.is_none() { return Err(bad(404, &format!("no request in-{to}"))); }
+    let from = task["inbox_id"].as_i64();
+    if from == Some(to) { return created(json!({ "id": id, "inboxId": to, "moved": 0 })); }
+    let tree = "WITH RECURSIVE tree(id) AS (SELECT $1 UNION SELECT t.id FROM tasks t JOIN tree ON t.parent_task_id = tree.id) SELECT id FROM tree";
+    let moved = exec(&db, &format!("UPDATE tasks SET inbox_id = $2, updated_at = now() WHERE id IN ({tree})"), &[&id, &to]).map_err(db_err)?;
+    exec(&db, &format!("UPDATE asks SET inbox_id = $2 WHERE task_id IN ({tree})"), &[&id, &to]).map_err(db_err)?;
+    // the request now has work: a new one counts as dispatched, one already answered comes back while a moved task is open
+    exec(&db, "UPDATE inbox SET status = 'dispatched', updated_at = now() WHERE id = $1 AND status = 'queued'", &[&to]).map_err(db_err)?;
+    exec(&db, &format!("UPDATE inbox SET status = 'dispatched', updated_at = now() WHERE id = $2 AND status = 'replied'
+        AND EXISTS (SELECT 1 FROM tasks WHERE id IN ({tree}) AND status NOT IN ('done', 'failed'))"), &[&id, &to]).map_err(db_err)?;
+    log_event(&db, "task_moved", &t("event.moved", &[("id", id.to_string()), ("from", from.map(|f| f.to_string()).unwrap_or_default()), ("to", to.to_string())]),
+        task["to_agent_id"].as_i64(), Some(id), Some(to), &json!({ "from": from, "to": to, "tasks": moved })).map_err(db_err)?;
+    created(json!({ "id": id, "inboxId": to, "from": from, "moved": moved }))
 }
 
 // askUser

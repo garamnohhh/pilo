@@ -388,6 +388,14 @@ pub fn run(argv: &[String]) -> i32 {
                 let res = call("POST", &format!("/api/tasks/{id}/resume"), Some(&json!({})))?;
                 say(t("cli.resumed", &[("id", crate::writes::s(&res["id"]))]));
             }
+            "move" => {   // #8368
+                let (rest, opts) = flags(&args);
+                let usage = "usage: pilo move <taskId> <inboxId>  (the task and the tasks under it, to that request)";
+                let id = rest.first().ok_or(usage)?;
+                let to = rest.get(1).cloned().or_else(|| opts.get("to").cloned()).ok_or(usage)?;
+                let res = call("POST", &format!("/api/tasks/{id}/move"), Some(&json!({ "inboxId": to.trim_start_matches("in-") })))?;
+                say(t("cli.moved", &[("id", crate::writes::s(&res["id"])), ("to", crate::writes::s(&res["inboxId"])), ("n", crate::writes::s(&res["moved"]))]));
+            }
             "limited" => {
                 let (rest, opts) = flags(&args);
                 let agent = rest.first().cloned().or_else(|| opts.get("agent").cloned()).ok_or("usage: pilo limited <agentId> --until 2026-09-08T18:00:00Z  (omit --until to clear)")?;
