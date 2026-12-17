@@ -446,7 +446,7 @@ pub fn run(argv: &[String]) -> i32 {
     match result { Ok(()) => 0, Err(e) => { if !e.is_empty() { eprintln!("{e}"); } 1 } }
 }
 
-pub const COMMANDS: [&str; 19] = ["standing", "inbox", "schedules", "schedule", "agents", "send", "reply", "history", "task", "progress", "done", "block", "hold", "resume", "limited", "blocked", "ask", "answer", "api"];
+pub const COMMANDS: [&str; 20] = ["standing", "inbox", "schedules", "schedule", "agents", "send", "reply", "history", "task", "progress", "done", "block", "hold", "resume", "move", "limited", "blocked", "ask", "answer", "api"];
 
 #[cfg(test)]
 mod hold_tests {
