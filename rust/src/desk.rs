@@ -125,7 +125,7 @@ impl Desk {
     /// prompt: refused into a dialog (PANE_IN_DIALOG), else typed by the daemon
     pub fn prompt(&self, target: &str, message: &str, busy: bool) -> Result<(), String> {
         if target.is_empty() { return Err("SESSION_NOT_BOUND".into()); }
-        if busy || in_dialog(&self.read_pane(target)) { return Err("PANE_IN_DIALOG".into()); }
+        if busy || in_dialog(&self.read_pane(target)) || stale_pane(target) { return Err("PANE_IN_DIALOG".into()); }
         if !crate::shadow::on() && self.gone(target) { return Err("SESSION_NOT_FOUND".into()); }
         self.ask(json!({ "op": "prompt", "pane": target, "text": message })).map(|_| ()).map_err(|e| {
             if regex::Regex::new(r"(?i)not found|unknown pane|no such").unwrap().is_match(&e) { "SESSION_NOT_FOUND".into() }
@@ -204,6 +204,35 @@ pub fn in_dialog(screen: &str) -> bool {
     !input_box && (dialogs.is_match(&bottom.join("\n")) || first_run(screen)) || disconnected(screen)
 }
 
+/// #8459: Codex panes started before the app-server that runs now (it was replaced, as by an automatic update): they
+/// still talk to the old one, gone, so a line typed there and a hook trust both fail. Set by the engine every 15 s
+pub static STALE: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+pub fn stale_pane(target: &str) -> bool { STALE.lock().unwrap().iter().any(|t| t == target) }
+
+/// when Codex's shared app-server started (its pid file), in seconds; none when there is none
+pub fn codex_server_start() -> Option<i64> {
+    let dir = std::env::var("PILO_CODEX_HOME").ok().filter(|s| !s.is_empty()).unwrap_or_else(|| format!("{}/.codex", std::env::var("HOME").unwrap_or_default()));
+    let v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(format!("{dir}/app-server-daemon/app-server.pid")).ok()?).ok()?;
+    v["processIdentity"]["startSeconds"].as_i64()
+}
+
+/// `codex resume <id>` processes and their start (seconds), from `ps` in the C locale
+pub fn codex_resumes() -> Vec<(String, i64)> {
+    let out = std::process::Command::new("ps").args(["-axo", "lstart=,command="]).env("LC_ALL", "C").output().ok();
+    resumes_in(&out.map(|o| String::from_utf8_lossy(&o.stdout).to_string()).unwrap_or_default())
+}
+pub fn resumes_in(ps: &str) -> Vec<(String, i64)> {
+    use chrono::TimeZone;
+    ps.lines().filter_map(|l| {
+        let (at, cmd) = (l.get(..24)?, l.get(24..)?.trim());
+        let mut w = cmd.split_whitespace();
+        if !w.next()?.ends_with("codex") || w.next()? != "resume" { return None; }
+        let id = w.next()?.to_string();
+        let t = chrono::NaiveDateTime::parse_from_str(&at.split_whitespace().collect::<Vec<_>>().join(" "), "%a %b %d %H:%M:%S %Y").ok()?;
+        Some((id, chrono::Local.from_local_datetime(&t).single()?.timestamp()))
+    }).collect()
+}
+
 /// #7868: a Codex pane that lost its server (after a sleep) and gave up reconnecting: a line typed there sits in the box
 /// for good (qa, promo and hoban-qa on 12/7, seven wakes piled up in one). Only the bottom counts, so a pane started
 /// again over the old words is not taken for it
@@ -221,6 +250,17 @@ pub fn first_run(screen: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn codex_resumes_read_off_ps() {
+        let ps = "Wed Dec 16 13:55:42 2026     /bin/zsh -lc codex resume 01a1-aa -C /x -a never; exec $SHELL\n\
+                  Wed Dec 16 13:55:42 2026     codex resume 01a1-aa -C /x -a never -s danger-full-access\n\
+                  Fri Dec 18  9:27:48 2026     /Users/u/.codex/packages/standalone/releases/0.179.0/bin/codex resume 01b2-bb\n\
+                  Fri Dec 18  9:27:48 2026     codex exec-server\n";
+        let r = super::resumes_in(ps);
+        assert_eq!(r.iter().map(|x| x.0.as_str()).collect::<Vec<_>>(), vec!["01a1-aa", "01b2-bb"]);
+        assert!(r[0].1 < r[1].1);
+    }
+
     #[test]
     fn first_run_is_a_dialog() {
         assert!(super::in_dialog("Let's get started.\n\nChoose the text style that looks best with your terminal\n ❯ ✓ Dark mode\n   Light mode\n\n 1 function greet() {\n Syntax theme: Monokai Extended (ctrl+t to disable)"));

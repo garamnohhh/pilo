@@ -95,7 +95,7 @@ fn toml_key(text: &str, key: &str) -> Option<String> {
 }
 
 /// models.permissionArgs: the home default mode, said out loud on a restart
-fn permission_args(runtime: &str) -> Vec<String> {
+pub fn permission_args(runtime: &str) -> Vec<String> {
     let home = std::env::var("HOME").unwrap_or_default();
     if runtime == "codex" {
         let file = std::env::var("PILO_CODEX_CONFIG").unwrap_or(format!("{home}/.codex/config.toml"));

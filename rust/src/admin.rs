@@ -160,6 +160,7 @@ pub fn wake_failed(app: &Shared, db: &Connection, agent: &Value, code: &str, tas
         .map_err(db_err)?.and_then(|r| r["n"].as_i64()).unwrap_or(0);
     let hint = match code {
         "SESSION_NOT_FOUND" => "rebind the agent's session",
+        "PANE_IN_DIALOG" if crate::desk::stale_pane(&s(&agent["pane"])) => "codex's app-server was replaced (an update): quit it in the pane (Ctrl+C) and run the line in its block (Agents, or the desk's card); the wake goes through after",
         "PANE_IN_DIALOG" if cut_off => "codex lost its server: quit it in the pane (Ctrl+C) and run the restart line from Agents (its session); the wake goes through after",
         "PANE_IN_DIALOG" if sign_in => "the session is on its first run: open it in Agents, pick a theme and sign in; the wake goes through after",
         "PANE_IN_DIALOG" => "the pane has a dialog or settings screen open (/permissions, hooks review): close it in the pane and the wake retries",

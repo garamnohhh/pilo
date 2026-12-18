@@ -229,6 +229,8 @@ pub fn words(state: &str, runtime: &str, why: &str) -> String {
     match state {
         "login" => format!("{} 로그인 풀림 - 세션에서 /login", if runtime == "codex" { "Codex" } else { "Claude" }),
         "disconnected" => "Codex 서버 연결 끊김 - 칸에서 Ctrl+C 뒤 다시 켜기".into(),
+        // #8459: its why is the line that opens the same conversation again (the agent's 'reopen')
+        "stale" => "Codex 서버 바뀜(업데이트) - 칸에서 Ctrl+C 뒤 다시 열기".into(),
         "apierror" => format!("API 오류로 멈춤{}", if why.is_empty() { String::new() } else { format!(" - {why}") }),
         _ => "깨웠는데 응답 없음 - 세션 확인".into(),
     }
@@ -311,6 +313,24 @@ pub fn pump_blocks(app: &Shared) {
     // read every record first: a Claude sign-in that came back anywhere clears every Claude login block older than it
     let mut read: HashMap<i64, (PathBuf, Option<(String, String, i64)>, i64)> = HashMap::new();
     let mut cut: Vec<i64> = Vec::new();
+    // #8459: Codex panes still on an app-server that was replaced: their conversation's process started before it
+    let mut stale: HashMap<i64, String> = HashMap::new();
+    if rs.iter().any(|r| r["runtime"] == "codex") {
+        if let Some(server) = crate::desk::codex_server_start() {
+            let old: Vec<String> = crate::desk::codex_resumes().into_iter().filter(|(_, at)| *at < server).map(|(id, _)| id).collect();
+            let panes = app.desk.sessions();
+            for r in rs.iter().filter(|r| r["runtime"] == "codex") {
+                let conv = panes.iter().find(|x| x["target"] == r["target"]).map(|x| s(&x["session"])).filter(|x| !x.is_empty());
+                if let Some(c) = conv.filter(|c| old.contains(c)) {
+                    let mut line = format!("codex resume {c}");
+                    if !s(&r["cwd"]).is_empty() { line.push_str(&format!(" -C {}", s(&r["cwd"]))); }
+                    for a in crate::misc::permission_args("codex") { line.push(' '); line.push_str(&a); }
+                    stale.insert(r["id"].as_i64().unwrap(), line);
+                }
+            }
+        }
+    }
+    *crate::desk::STALE.lock().unwrap() = rs.iter().filter(|r| stale.contains_key(&r["id"].as_i64().unwrap_or(0))).map(|r| s(&r["target"])).collect();
     for r in &rs {
         let id = r["id"].as_i64().unwrap();
         // ponytail: a Codex pane's transcript is found by its pane's process (models.codexSessionInPane); until that moves over, Codex agents are read only for 'no answer'
@@ -336,6 +356,7 @@ pub fn pump_blocks(app: &Shared) {
             if next.is_none() && r["busy"].as_i64() == Some(1) && woke > 0 && now - woke > 5 * 60_000 && mtime_ms(f) < woke { next = Some(("noanswer".into(), String::new())); }
         }
         if cut.contains(&id) { next = Some(("disconnected".into(), String::new())); }
+        else if let Some(line) = stale.get(&id) { next = Some(("stale".into(), line.clone())); }
         let old = blocks.get(&id).cloned();
         if let (Some(n), Some(o)) = (&next, &old) { if n.0 == o.state { continue; } }
         match next {

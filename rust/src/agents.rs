@@ -101,6 +101,7 @@ pub fn list_agents_with(db: &Connection, busy: impl Fn(&str) -> bool) -> rusqlit
             a["status"] = json!(b.state);
             a["blockedWhy"] = json!(crate::engine2::words(&b.state, &b.runtime, &b.why));
             a["blockedSince"] = json!(crate::sql::iso_ms(b.since * 1000));
+            if b.state == "stale" { a["reopen"] = json!(b.why); }   // #8459: the line that opens it again, to paste
         }
     }
     Ok(out)
