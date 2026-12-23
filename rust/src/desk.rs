@@ -221,6 +221,15 @@ pub fn codex_resumes() -> Vec<(String, i64)> {
     let out = std::process::Command::new("ps").args(["-axo", "lstart=,command="]).env("LC_ALL", "C").output().ok();
     resumes_in(&out.map(|o| String::from_utf8_lossy(&o.stdout).to_string()).unwrap_or_default())
 }
+/// #8692: the conversations whose newest `codex resume` started before the server: a pane started again is on the new
+/// server, however many old processes of the same conversation are still about (left over, they kept qa stale through ten restarts)
+/// ponytail: by conversation, not by the pane's own pid (the daemon does not give it); a pane on an old process while a newer
+/// one of the same conversation runs elsewhere reads fresh
+pub fn stale_conversations(resumes: &[(String, i64)], server: i64) -> Vec<String> {
+    let mut newest: std::collections::HashMap<&str, i64> = std::collections::HashMap::new();
+    for (id, at) in resumes { let n = newest.entry(id.as_str()).or_insert(*at); if *at > *n { *n = *at; } }
+    newest.into_iter().filter(|(_, at)| *at < server).map(|(id, _)| id.to_string()).collect()
+}
 pub fn resumes_in(ps: &str) -> Vec<(String, i64)> {
     use chrono::TimeZone;
     ps.lines().filter_map(|l| {
@@ -259,6 +268,15 @@ mod tests {
         let r = super::resumes_in(ps);
         assert_eq!(r.iter().map(|x| x.0.as_str()).collect::<Vec<_>>(), vec!["01a1-aa", "01b2-bb"]);
         assert!(r[0].1 < r[1].1);
+    }
+
+    #[test]
+    fn a_restarted_pane_is_not_stale_for_old_copies() {
+        let r = vec![("qa".to_string(), 100), ("qa".to_string(), 90), ("qa".to_string(), 300), ("promo".to_string(), 150)];
+        let mut s = super::stale_conversations(&r, 200);
+        s.sort();
+        assert_eq!(s, vec!["promo"]);   // qa's newest (300) is past the server (200); its leftovers at 90 · 100 do not count
+        assert!(super::stale_conversations(&[("qa".into(), 100), ("qa".into(), 90)], 200) == vec!["qa"]);
     }
 
     #[test]

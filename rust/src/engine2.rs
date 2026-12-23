@@ -317,7 +317,7 @@ pub fn pump_blocks(app: &Shared) {
     let mut stale: HashMap<i64, String> = HashMap::new();
     if rs.iter().any(|r| r["runtime"] == "codex") {
         if let Some(server) = crate::desk::codex_server_start() {
-            let old: Vec<String> = crate::desk::codex_resumes().into_iter().filter(|(_, at)| *at < server).map(|(id, _)| id).collect();
+            let old = crate::desk::stale_conversations(&crate::desk::codex_resumes(), server);
             let panes = app.desk.sessions();
             for r in rs.iter().filter(|r| r["runtime"] == "codex") {
                 let conv = panes.iter().find(|x| x["target"] == r["target"]).map(|x| s(&x["session"])).filter(|x| !x.is_empty());
