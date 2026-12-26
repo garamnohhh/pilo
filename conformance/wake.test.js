@@ -302,6 +302,19 @@ scenario("a hold's due wake that meets a dialog goes again once the dialog close
   assert.equal((await events(srv, "task_hold_due")).length, 1, "one due event, marked woken");
 });
 
+// #8728: garamnoh's #8654 and #8703 came due in one tick on 12/25; #8703's wake was coalesced into nothing and never went
+scenario("two holds of one agent due in one tick both wake it (#8728)", { env: { PILO_STALL_MIN: "60" } }, async (srv) => {
+  const t = await team(srv);
+  await srv.api("POST", `/api/agents/${t.ids.pm}/limited`, { until: new Date(Date.now() + 3600e3).toISOString() });
+  const a = (await taskFor(srv, t.ids.pm)).task, b = (await taskFor(srv, t.ids.pm)).task;
+  for (const id of [a, b]) assert.equal((await srv.api("POST", `/api/tasks/${id}/hold`, { note: "wait", minutes: 0.02 })).status, 201);
+  await srv.api("POST", `/api/agents/${t.ids.pm}/limited`, { until: null });
+  const held = (id) => srv.prompts(t.pane.pm).filter((m) => m.startsWith("[pilo:hold]") && m.includes(`#${id} `)).length;
+  await srv.waitFor(() => held(a) && held(b), { what: "both due wakes", ms: 15000 });
+  await ticks(6);
+  assert.deepEqual([held(a), held(b)], [1, 1], "each once");
+});
+
 scenario("registering a worker tells its PM and the desk their instructions changed", {}, async (srv) => {
   const t = await team(srv);
   await srv.waitFor(() => srv.prompts(t.pane.pm, { all: true }).some((m) => m.startsWith("[pilo:rules]")), { what: "pm told" });
