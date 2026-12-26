@@ -302,8 +302,8 @@ scenario("a hold's due wake that meets a dialog goes again once the dialog close
   assert.equal((await events(srv, "task_hold_due")).length, 1, "one due event, marked woken");
 });
 
-// #8728: garamnoh's #8654 and #8703 came due in one tick on 12/25; #8703's wake was coalesced into nothing and never went
-scenario("two holds of one agent due in one tick both wake it (#8728)", { env: { PILO_STALL_MIN: "60" } }, async (srv) => {
+// #8728: garamnoh's #8654 and #8703 came due in one tick on 12/25; #8703's wake was coalesced into nothing and never went; the long-hold notice to PILO went in that tick too
+scenario("two holds of one agent due in one tick both wake it (#8728)", { env: { PILO_STALL_MIN: "60", PILO_HOLD_ALERT_MIN: "0.02" } }, async (srv) => {
   const t = await team(srv);
   await srv.api("POST", `/api/agents/${t.ids.pm}/limited`, { until: new Date(Date.now() + 3600e3).toISOString() });
   const a = (await taskFor(srv, t.ids.pm)).task, b = (await taskFor(srv, t.ids.pm)).task;

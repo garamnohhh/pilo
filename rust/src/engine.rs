@@ -394,13 +394,13 @@ fn pump_holding(app: &Shared) {
         // #8361: a due wake that met a dialog (promo #8344 on 12/16, its 17:00 post missed by 1 h 48 m) goes again each
         // tick until it lands, the dialog failure kept to one line by wake_failed. #8728: so does one coalesced behind another
         // wake to the same agent in the same tick (garamnoh #8703 on 12/25 never went); pending lasts one tick, so it goes
-        // on the next. Other failures (session gone, parked) keep the old once. Woken once is once: a landed due wake never goes again for this hold.
+        // on the next. Only the agent's own tries count: the long-hold notice to PILO in that same tick is not one. Other failures (session gone, parked) keep the old once. Woken once is once: a landed due wake never goes again for this hold.
         // The failure row is written before the due event, so it is looked for after the hold, not after the due event
         let due_ev = q1(app, "SELECT id, payload->>'woken' AS woken FROM events WHERE task_id = $1 AND type = 'task_hold_due' AND id > $2 ORDER BY id DESC LIMIT 1", &[&id, &hold_event]);
         let retry = due_ev.as_ref().is_some_and(|d| !(d["woken"] == true || d["woken"] == 1 || d["woken"] == "true")
             && q1(app, "SELECT 1 AS y FROM events WHERE task_id = $1 AND id > $2 AND ((type = 'wake_failed' AND payload->>'code' = 'PANE_IN_DIALOG') OR type = 'wake_coalesced')
-                AND id = (SELECT max(x.id) FROM events x WHERE x.task_id = $1 AND x.type IN ('wake_failed', 'wake_sent', 'wake_parked', 'wake_coalesced', 'wake_suppressed'))",
-                &[&id, &hold_event]).is_some());
+                AND id = (SELECT max(x.id) FROM events x WHERE x.task_id = $1 AND x.type IN ('wake_failed', 'wake_sent', 'wake_parked', 'wake_coalesced', 'wake_suppressed') AND x.agent_id = $3)",
+                &[&id, &hold_event, &task["agent_id"].as_i64()]).is_some());
         if (due_ev.is_none() || retry) && !s(&task["pane"]).is_empty() {
             let agent = json!({ "id": task["agent_id"], "name": task["name"], "pane": task["pane"], "runtime": task["runtime"] });
             let due = task["due"].as_i64().unwrap_or(now);
